@@ -1,0 +1,37 @@
+cff-version: 1.2.0
+message: "If you use qns-3 in your research, please cite the paper below."
+title: "qns-3: a quantum network simulator on ns-3"
+type: software
+license: GPL-2.0-only
+repository-code: "https://github.com/cqs-thu/qns-3"
+authors:
+  - family-names: Lin
+    given-names: Huiping
+  - family-names: Deng
+    given-names: Ruixuan
+  - family-names: Yao
+    given-names: Chris Z.
+  - family-names: Ji
+    given-names: Zhengfeng
+  - family-names: Ying
+    given-names: Mingsheng
+preferred-citation:
+  type: article
+  title: "Control Flow Adaptation: An Efficient Simulation Method For Noisy Quantum Networks"
+  authors:
+    - family-names: Lin
+      given-names: Huiping
+    - family-names: Deng
+      given-names: Ruixuan
+    - family-names: Yao
+      given-names: Chris Z.
+    - family-names: Ji
+      given-names: Zhengfeng
+    - family-names: Ying
+      given-names: Mingsheng
+  year: 2024
+  url: "https://arxiv.org/abs/2412.08956"
+  identifiers:
+    - type: other
+      value: "arXiv:2412.08956"
+      description: "The arXiv preprint"

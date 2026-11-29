@@ -1,5 +1,11 @@
-# Builds ExaTN and ns-3 with the quantum module, then runs the test suite,
-# the examples and the ns-3 style check.
+# Builds ExaTN and ns-3 with the quantum module twice: once as a user would,
+# and once with the sanitizers of GCC, which stop a run at a memory error, a
+# leak or undefined behavior. Both builds run the test suite and the examples.
+# The first one also runs the test suite with other random seeds, the ns-3
+# style check and clang-tidy. A third job runs Doxygen.
+#
+# CONTRIBUTING.md lists the same checks for the machine of a developer, and
+# what cannot be checked here: the code that needs a GPU.
 name: CI
 
 on:
@@ -20,6 +26,10 @@ env:
   EXATN_COMMIT: c528f7ec7323ab5f4485b85efcefa016c32e1a2d
   # ExaTN needs Boost 1.64.0. This is the checksum of the official archive.
   BOOST_SHA256: 7bcc5caace97baa948931d712ea5f37038dbb1c5d89b43ad4def4ed7cb683332
+  # The Doxygen that the documentation is checked with, and the checksum of
+  # its official Linux archive.
+  DOXYGEN_VERSION: "1.13.2"
+  DOXYGEN_SHA256: f2c0a349403bc5b5ade3f501301e32b49ea31b3182666954bc398452fbc0dd1c
   # ExaTN contracts small tensor networks much faster with one thread.
   OMP_NUM_THREADS: "1"
   # The ns3 script refuses to run for a user named root.
@@ -27,11 +37,25 @@ env:
 
 jobs:
   build-and-test:
-    name: Build and test
+    name: Build and test (${{ matrix.name }})
     runs-on: ubuntu-latest
-    # The image pins the compilers: gcc, g++ and gfortran 11.
-    container: ubuntu:22.04
+    container:
+      # The image pins the compilers: gcc, g++ and gfortran 11.
+      image: ubuntu:22.04
+      # LeakSanitizer inspects the process with ptrace.
+      options: --cap-add=SYS_PTRACE
     timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default
+            configure: ""
+          - name: sanitizers
+            configure: "--enable-sanitizers"
+    env:
+      # UndefinedBehaviorSanitizer only prints by default; make it stop the run.
+      UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
     defaults:
       run:
         shell: bash
@@ -42,7 +66,8 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential gfortran libblas-dev liblapack-dev \
             git ca-certificates curl bzip2 python3 python3-pip ccache
-          python3 -m pip install --no-cache-dir "cmake>=3.25,<4" ninja "clang-format==20.1.8"
+          python3 -m pip install --no-cache-dir "cmake>=3.25,<4" ninja \
+            "clang-format==20.1.8" "clang-tidy==20.1.0"
           echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"
 
       - name: Restore ExaTN from the cache
@@ -92,14 +117,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ccache
-          key: ccache-ns-${{ env.NS3_VERSION }}-${{ github.sha }}
+          key: ccache-ns-${{ env.NS3_VERSION }}-${{ matrix.name }}-${{ github.sha }}
           restore-keys: |
-            ccache-ns-${{ env.NS3_VERSION }}-
+            ccache-ns-${{ env.NS3_VERSION }}-${{ matrix.name }}-
 
       - name: Configure
         working-directory: ns-3
         run: |
-          ./ns3 configure -G Ninja --enable-examples --enable-tests \
+          ./ns3 configure -G Ninja --enable-examples --enable-tests ${{ matrix.configure }} \
             --enable-modules "csma;quantum" \
             -- -DExaTN_DIR="$GITHUB_WORKSPACE/exatn-install" | tee configure.log
           # Without ExaTN the module is skipped and the build still succeeds.
@@ -115,7 +140,18 @@ jobs:
 
       - name: Run the tests
         working-directory: ns-3
-        run: ./test.py --no-build -s quantum
+        # The test runner is called directly, so that a report of a sanitizer
+        # shows in the log.
+        run: ./ns3 run --no-build "test-runner --suite=quantum --verbose"
+
+      - name: Run the tests with other random seeds
+        if: matrix.name == 'default'
+        working-directory: ns-3
+        run: |
+          # A test must hold whatever the measurement outcomes are.
+          for run in 2 3 4 5 6 7 8 9 10 11; do
+            NS_GLOBAL_VALUE="RngRun=$run" ./ns3 run --no-build "test-runner --suite=quantum"
+          done
 
       - name: Run the examples
         working-directory: ns-3
@@ -127,10 +163,59 @@ jobs:
           done < examples.txt
 
       - name: Check the coding style
+        if: matrix.name == 'default'
         working-directory: ns-3
         run: |
           # examples/netsquid-examples holds Python scripts for NetSquid and is not checked.
           python3 utils/check-style-clang-format.py \
             contrib/quantum/model contrib/quantum/helper contrib/quantum/test \
-            contrib/quantum/doc contrib/quantum/examples/*.cc \
+            contrib/quantum/doc contrib/quantum/utils contrib/quantum/examples/*.cc \
             contrib/quantum/examples/CMakeLists.txt contrib/quantum/CMakeLists.txt
+
+      - name: Run clang-tidy
+        if: matrix.name == 'default'
+        working-directory: ns-3
+        run: contrib/quantum/utils/check-clang-tidy.sh
+
+  documentation:
+    name: Doxygen
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git ca-certificates curl
+
+      - name: Download ns-3
+        run: |
+          curl -fsSL -o ns-3.tar.gz \
+            "https://gitlab.com/nsnam/ns-3-dev/-/archive/ns-${NS3_VERSION}/ns-3-dev-ns-${NS3_VERSION}.tar.gz"
+          tar xzf ns-3.tar.gz
+          mv "ns-3-dev-ns-${NS3_VERSION}" ns-3
+          rm ns-3.tar.gz
+
+      - name: Check out the module
+        uses: actions/checkout@v4
+        with:
+          path: ns-3/contrib/quantum
+
+      - name: Download Doxygen
+        run: |
+          curl -fsSL -o doxygen.tar.gz \
+            "https://www.doxygen.nl/files/doxygen-${DOXYGEN_VERSION}.linux.bin.tar.gz"
+          echo "${DOXYGEN_SHA256}  doxygen.tar.gz" | sha256sum --check
+          tar xzf doxygen.tar.gz
+          rm doxygen.tar.gz
+
+      - name: Check the documentation
+        working-directory: ns-3
+        run: |
+          # Doxygen reads the sources only; ns-3 need not be built for it.
+          DOXYGEN="$GITHUB_WORKSPACE/doxygen-${DOXYGEN_VERSION}/bin/doxygen" \
+            contrib/quantum/utils/check-doxygen.sh

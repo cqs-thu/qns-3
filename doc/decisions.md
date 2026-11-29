@@ -418,6 +418,74 @@ owner holds the qubits.
 - Helpers take owner names: `TeleportationSourceHelper(qphyent, "Alice",
   "Bob")`.
 
+### 33. An event that waits for qubits is tested when it runs
+
+`QuantumPhyEntity::WhenOwned` keeps the waiting events in a list. A change of
+ownership schedules one check for the current time. The check tests each
+condition right before it runs the event.
+
+- Before: the condition was tested inside the event that changed the
+  ownership, and the waiting event was scheduled at once. A node that creates
+  a pair and sends one half in the same event holds both qubits in between,
+  so an application could be started for a qubit that was already leaving.
+- Why a check of its own: the condition must hold when the protocol step
+  runs, not at some moment inside another event.
+- Events of applications that have stopped are dropped from the list.
+
+### 34. A memory model must add up over time
+
+`QuantumErrorModel::IsTimeAdditive()` says whether waiting for s and then for
+t gives the noise of waiting for s + t. `QuantumPhyEntity` refuses any other
+model as the noise of a memory.
+
+- Why: decision 27 applies memory noise whenever a qubit is used or read. The
+  result is independent of how often that happens only for such a model. A
+  model that ignores the duration (`DepolarizingErrorModel`,
+  `BitFlipErrorModel`) added one full error at every reading.
+- Why a pure virtual function: whoever writes a noise model must answer the
+  question, and the compiler asks it.
+- Rejected: leaving it to the documentation. The mistake changes results
+  without any sign.
+
+### 35. One record per qubit, kept by the entity
+
+`QuantumPhyEntity` has one record per qubit: its owner (none while it crosses
+a channel), the time up to which it has its memory noise, and its memory
+model. The `QuantumMemory` of a node lists the same qubits for a simulation
+to read; only the entity changes it.
+
+- Before: three maps with the same key, the memories, and a set of qubits in
+  flight. `PartialTrace` updated none of them.
+- Why read-only for a simulation: `QuantumNode::AddQubit` let a script put any
+  qubit into the memory of any node, past the ownership check that keeps
+  operations local.
+
+### 36. The backend is created at first use
+
+`QuantumPhyEntity::GetBackend()` creates the backend that `BackendType` names
+when it is first needed.
+
+- Before: the constructor created it, and `QuantumNetStackHelper::SetBackend`
+  replaced it. A simulation on the stabilizer backend still started ExaTN,
+  which on a GPU build reserves memory on every visible card.
+- `BackendType` can now also be set on an existing entity, until the backend
+  exists; after that it stops with a message.
+
+### 37. The Bell pair service shares the quantum device
+
+`DistributeEprProtocol` listens to the `Rx` trace source of the devices and
+puts a packet tag on its packets.
+
+- Before: it set the receive callback of the device, which has one slot, and
+  read every packet as its own message.
+- Why a trace sink: a trace source takes any number of sinks, so the receive
+  callback stays free for the simulation.
+- Why a tag: `SimpleNetDevice` of ns-3 also marks its packets with a tag of
+  its own (`SimpleTag` in `simple-net-device.cc`).
+- Not done: a protocol number for `QuantumNetDevice::SendQubit`, as
+  `NetDevice::Send` has. It would be the full ns-3 answer once more than one
+  protocol sends qubits.
+
 ## A second tensor network backend
 
 ### 32. cuTensorNet is added next to ExaTN, and a simulation chooses
@@ -489,6 +557,38 @@ its `README.md` says where to get them.
   cannot pass on. They are still in the history of the repository; rewriting
   the history is a separate decision.
 
+## Engineering
+
+### 38. A test holds for every random seed
+
+A test never expects a random outcome. Where a protocol can fail, each run is
+checked for the outcome it had, and the number of successes over many runs is
+compared with the exact probability, with five standard deviations allowed.
+The CI runs the suite with ten other values of `RngRun`.
+
+- Before: the sampled nested distillation was run once and expected to
+  succeed. It did with the default seed, and failed with 4 of 40 others.
+- Why not fix the seed in the test: the test would pass, and would still not
+  check the branch that the seed does not take.
+
+### 39. The checks are scripts of the module, and the CI runs them
+
+`utils/check-clang-tidy.sh` and `utils/check-doxygen.sh` are what a developer
+runs and what `.github/workflows/ci.yml` runs. The CI also builds with the
+sanitizers of GCC and runs the tests and the examples under them.
+
+- Why: a check that is run by hand is run when someone remembers. The
+  Doxygen comments of this module were written for three rounds without
+  Doxygen ever reading them.
+- Doxygen is run on the whole ns-3 tree, as `doc/doxygen.warnings.report.sh`
+  of ns-3 does, without HTML output. A run on the module alone reports the
+  functions inherited from ns-3 as undocumented, because it cannot see where
+  they are documented.
+- What the CI cannot check: the code that needs a GPU. `CONTRIBUTING.md` says
+  how to check it by hand.
+- Rejected: a coverage threshold in the CI. `utils/coverage.py` reports the
+  coverage; a number to reach invites tests written for the number.
+
 ## Open questions
 
 - The module is skipped when ExaTN is missing, although the stabilizer
@@ -502,4 +602,21 @@ its `README.md` says where to get them.
   The blocks and the label-based network of `CuTensorNetBackend` (decision
   32) would serve it as well; ExaTN would then only compute, and a built-in
   CPU contraction could make ExaTN optional.
-- The Doxygen comments have not been run through Doxygen.
+- The CI has no GPU, so it neither compiles nor runs the part of
+  `CuTensorNetBackend` that calls cuTensorNet. A runner on a machine with a
+  GPU would close the gap. So would the previous point: with the network and
+  its blocks in one place and the contraction behind a small interface, all
+  but the call to the library would run in the CI.
+- The exact variants keep a measurement outcome in a qubit, which stays in a
+  noisy memory until it is used. They agree with the sampled protocols for
+  dephasing memories and equal gate noise, which the defaults are;
+  `QuantumPhyEntity::ApplyControlledOperation` says so. A memory model that
+  flips or depolarizes would need the control qubit to be exempt from it.
+- `EntanglementSwapAdaptedApplication` rotates all repeaters when the whole
+  chain is ready. A repeater of the sampled protocol rotates when its own two
+  qubits are there. With memory noise and links that are ready at different
+  times the two give different results.
+- Two receiving applications for the same service on one node ask for the
+  same port, and the second one fails to bind.
+- The module has no version number and no release notes of its own; the
+  changes since the version of the paper break its interface.

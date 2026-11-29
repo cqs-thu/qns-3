@@ -20,8 +20,9 @@ namespace ns3
  * @ingroup quantum
  * An ordered list of qubit names.
  *
- * A QuantumNode keeps the qubits it owns in a memory. Applications also use
- * memories to receive lists of qubits through the attribute system.
+ * A QuantumNode keeps the qubits it owns in a memory. QuantumPhyEntity fills
+ * it when a qubit is created, sent, received or discarded; a simulation reads
+ * it.
  */
 class QuantumMemory : public Object
 {
@@ -32,19 +33,10 @@ class QuantumMemory : public Object
      */
     static TypeId GetTypeId();
 
-    QuantumMemory() = default;
-
-    /**
-     * Constructor.
-     *
-     * @param qubits Names of the qubits initially in the memory.
-     */
-    explicit QuantumMemory(const std::vector<std::string>& qubits);
-
     /**
      * Append a qubit.
      *
-     * @param qubit Name of the qubit.
+     * @param qubit Name of the qubit; it must not be in the memory already.
      */
     void AddQubit(const std::string& qubit);
 

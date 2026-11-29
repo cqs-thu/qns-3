@@ -111,7 +111,7 @@ Identify(const QuantumTensorData& matrix, unsigned n, LocalPauli& pauli)
     uint32_t x = dim;
     for (uint32_t row = 0; row < dim && x == dim; ++row)
     {
-        if (std::abs(matrix[row * dim]) > 0.5)
+        if (std::abs(matrix[std::size_t{row} * dim]) > 0.5)
         {
             x = row;
         }
@@ -120,7 +120,7 @@ Identify(const QuantumTensorData& matrix, unsigned n, LocalPauli& pauli)
     {
         return false;
     }
-    const std::complex<double> unit = matrix[x * dim];
+    const std::complex<double> unit = matrix[std::size_t{x} * dim];
     unsigned phase = 4;
     for (unsigned k = 0; k < 4; ++k)
     {

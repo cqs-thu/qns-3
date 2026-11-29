@@ -24,6 +24,8 @@
 #include <talshxx.hpp>
 #include <thread>
 #include <tuple>
+#include <unordered_set>
+#include <utility>
 
 namespace ns3
 {
@@ -291,6 +293,10 @@ class TensorNetworkBackend::Impl
     Impl();
     ~Impl();
 
+    // The engine owns tensors that ExaTN stores under their names.
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
+
     /**
      * Allocate a name for a new tensor.
      * @return A name that no other tensor of this process uses.
@@ -306,6 +312,15 @@ class TensorNetworkBackend::Impl
      */
     std::string CreateTensor(const std::vector<std::size_t>& extents,
                              const QuantumTensorData& data);
+
+    /**
+     * Destroy the tensors that the network no longer uses, after it has been
+     * contracted to one tensor. The tensors of the gates stay, because later
+     * gates share them.
+     *
+     * @param keep Name of the tensor that the network now consists of.
+     */
+    void ReleaseTensors(const std::string& keep);
 
     /**
      * Get the tensor of a gate, registering it on first use.
@@ -479,6 +494,31 @@ TensorNetworkBackend::Impl::CreateTensor(const std::vector<std::size_t>& extents
     return name;
 }
 
+void
+TensorNetworkBackend::Impl::ReleaseTensors(const std::string& keep)
+{
+    std::unordered_set<std::string> used{keep};
+    for (const auto& [gate, name] : m_gateTensor)
+    {
+        used.insert(name);
+    }
+    std::vector<std::string> kept;
+    for (const auto& name : m_tensors)
+    {
+        if (used.count(name))
+        {
+            kept.push_back(name);
+        }
+        else
+        {
+            exatn::destroyTensorSync(name);
+        }
+    }
+    NS_LOG_LOGIC("Released " << m_tensors.size() - kept.size() << " tensor(s), kept "
+                             << kept.size());
+    m_tensors = std::move(kept);
+}
+
 std::string
 TensorNetworkBackend::Impl::GetGateTensor(const std::string& gate, const QuantumTensorData& data)
 {
@@ -633,7 +673,7 @@ TensorNetworkBackend::Impl::MakeGreedySequence(exatn::TensorNetwork& network,
     // ids after the largest id of the network.
     unsigned nextId = network.getMaxTensorId() + 1;
     std::vector<unsigned> sequence;
-    sequence.reserve(3 * network.getNumTensors());
+    sequence.reserve(std::size_t{3} * network.getNumTensors());
     auto contract = [&](unsigned left, unsigned right) {
         graph.Contract(nextId, left, right);
         sequence.insert(sequence.end(), {nextId, left, right});
@@ -868,7 +908,7 @@ TensorNetworkBackend::DoApplyOperation(const QuantumOperation& operation,
     const unsigned n = qubits.size();
     // The tensor has the legs (in_0 .. in_{n-1}, out_0 .. out_{n-1}, kraus).
     // The Kraus leg joins the ket copy and the bra copy of the tensor.
-    std::vector<std::size_t> extents(2 * n, 2);
+    std::vector<std::size_t> extents(std::size_t{2} * n, 2);
     extents.push_back(operation.GetSize());
     QuantumTensorData flat;
     for (const auto& kraus : operation.GetKrausOperators())
@@ -1023,6 +1063,8 @@ TensorNetworkBackend::Contract(const std::string& optimizer)
     network.rename(m_impl->AllocTensorName());
     m_impl->m_nextTensorId = 1;
     network.appendTensor(m_impl->m_nextTensorId++, exatn::getTensor(name), {}, directions, false);
+    // Without this, a long simulation would keep every tensor it ever made.
+    m_impl->ReleaseTensors(name);
     return data;
 }
 

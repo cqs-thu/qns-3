@@ -35,7 +35,6 @@ QuantumNode::GetTypeId()
         TypeId("ns3::QuantumNode")
             .SetParent<Object>()
             .SetGroupName("Quantum")
-            .AddConstructor<QuantumNode>()
             .AddAttribute("Owner",
                           "The owner name of this node. It is set by the constructor "
                           "and can only be read.",
@@ -57,11 +56,6 @@ QuantumNode::GetTypeId()
                           MakePointerAccessor(&QuantumNode::m_gateModel),
                           MakePointerChecker<QuantumErrorModel>());
     return tid;
-}
-
-QuantumNode::QuantumNode()
-    : QuantumNode(nullptr, "")
-{
 }
 
 QuantumNode::QuantumNode(Ptr<QuantumPhyEntity> qphyent, const std::string& owner)
@@ -102,7 +96,7 @@ QuantumNode::GetQuantumPhyEntity() const
     return m_qphyent;
 }
 
-Ptr<QuantumMemory>
+Ptr<const QuantumMemory>
 QuantumNode::GetQuantumMemory() const
 {
     return m_memory;
@@ -188,20 +182,6 @@ Address
 QuantumNode::GetServiceAddress(const std::string& service)
 {
     return addressUtils::ConvertToSocketAddress(GetAddress(), GetServicePort(service));
-}
-
-void
-QuantumNode::AddQubit(const std::string& qubit)
-{
-    NS_LOG_FUNCTION(this << qubit);
-    m_memory->AddQubit(qubit);
-}
-
-bool
-QuantumNode::RemoveQubit(const std::string& qubit)
-{
-    NS_LOG_FUNCTION(this << qubit);
-    return m_memory->RemoveQubit(qubit);
 }
 
 bool

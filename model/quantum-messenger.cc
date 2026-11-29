@@ -47,7 +47,11 @@ QuantumMessenger::Listen(const Address& local)
     NS_LOG_FUNCTION(this << local);
     NS_ABORT_MSG_UNLESS(IsOpen(), "A messenger must be opened before it can listen");
     m_recvSocket = Socket::CreateSocket(m_node, UdpSocketFactory::GetTypeId());
-    NS_ABORT_MSG_IF(m_recvSocket->Bind(local) == -1, "Failed to bind to " << local);
+    NS_ABORT_MSG_IF(m_recvSocket->Bind(local) == -1,
+                    "Failed to bind to " << local
+                                         << ". If a second application of this node receives "
+                                            "for the same service: a node runs one receiving "
+                                            "application per service");
     m_recvSocket->SetRecvCallback(MakeCallback(&QuantumMessenger::HandleRead, this));
 }
 

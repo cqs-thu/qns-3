@@ -1,3 +1,6 @@
+## @cond NETSQUID
+# This script runs in NetSquid, not in ns-3; Doxygen skips it.
+
 import numpy as np
 import netsquid as ns
 import pydynaa as pd
@@ -513,3 +516,5 @@ def run_simulation(layers_, num_iters=200):
 
     num_successes = 0
     fidel_squared_sum = 0
+
+## @endcond

@@ -13,6 +13,7 @@
 
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace ns3
 {
@@ -38,6 +39,11 @@ class QuantumNetDevice;
  * channel, the instance of the destination fires the EprReceived trace
  * source. The two nodes must be linked by a quantum channel; see
  * QuantumChannelHelper. No classical network is involved.
+ *
+ * The protocol listens to the Rx trace source of the quantum devices and
+ * marks its packets with a packet tag. A simulation can therefore send qubits
+ * of its own through the same devices, and use
+ * QuantumNetDevice::SetQubitReceiveCallback() for them.
  */
 class DistributeEprProtocol : public Object
 {
@@ -76,19 +82,26 @@ class DistributeEprProtocol : public Object
 
   private:
     /**
-     * Receive the qubits that arrive at the quantum devices of the node.
+     * Listen for the qubits that arrive at the quantum devices of the node:
+     * connect to the Rx trace source of each device, once.
      */
     void ListenToDevices();
 
     /**
-     * Take delivery of a qubit of a Bell pair.
+     * Take delivery of a qubit; sink of the Rx trace source of a device.
      *
      * @param device The device at which the qubit arrived.
      * @param qubit Name of the qubit.
-     * @param packet The packet that came with it: a QuantumProtocolHeader with
-     *               the two qubit names of the pair.
+     * @param packet The packet that came with it. If this protocol sent it, it
+     *               has the tag of the protocol and a QuantumProtocolHeader
+     *               with the two qubit names of the pair.
      */
-    void ReceiveQubit(Ptr<QuantumNetDevice> device, const std::string& qubit, Ptr<Packet> packet);
+    void ReceiveQubit(Ptr<QuantumNetDevice> device,
+                      const std::string& qubit,
+                      Ptr<const Packet> packet);
+
+    /// The devices whose Rx trace source this instance is connected to.
+    std::vector<Ptr<QuantumNetDevice>> m_devices;
 
     /// Trace fired at the source when a pair has been sent.
     TracedCallback<const std::string&, const std::string&, const std::string&> m_sentTrace;

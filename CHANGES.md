@@ -30,6 +30,22 @@ These changes alter simulation results.
   to the size of the network; and a result is now the state at the time it is
   read. A pair whose qubits waited after the last gate therefore shows a
   lower fidelity than before.
+- **The noise of a memory must add up over time.** Because memory noise is
+  applied when a qubit is used or read, the state must not depend on how often
+  that happens: waiting for a time s and then for a time t must be the same as
+  waiting for s + t. A model declares this with the new function
+  `QuantumErrorModel::IsTimeAdditive()`. `TimeDephasingErrorModel` qualifies.
+  `DepolarizingErrorModel`, `BitFlipErrorModel` and `GateDephasingErrorModel`
+  ignore the waiting time; as `MemoryErrorModel` or `DefaultMemoryErrorModel`
+  they made a qubit noisier each time it was looked at, and are now refused
+  there with a message. They remain the models of channels and gates.
+- **`QuantumPhyEntity::ApplyOperation` keeps the memory noise.** It used to
+  mark the qubit as up to date without applying the noise of the time the
+  qubit had waited, so that noise was lost.
+- **Results are read before `Simulator::Destroy()`.** Reading a qubit applies
+  the memory noise up to the current time, and after `Destroy()` there is no
+  current time. Such a read used to return the state without the last wait,
+  or crash for an owner other than the simulator; it now stops with a message.
 - **Applications wait for their qubits.** A step that needs a qubit from
   another node runs when the node holds it, so a classical message may
   overtake the qubit it is about. `DistillationNestedAdaptedApplication` no
@@ -65,6 +81,42 @@ These changes alter simulation results.
 
 ### Bugs fixed
 
+- An event that waits for qubits (`QuantumPhyEntity::WhenOwned`,
+  `QuantumApplication::ScheduleWhenOwned`) was started as soon as its
+  condition held for a moment. A node that creates a Bell pair and sends one
+  half in the same event holds both qubits for that moment, so a waiting
+  application could act on a qubit that was already leaving, and the
+  simulation stopped with "does not own". This happened to
+  `EntanglementSwapAdaptedApplication` when the pairs of the chain were
+  distributed one after the other. The condition is now tested after the
+  running event has finished, and again right before the waiting event runs.
+- A qubit that was discarded while it crossed a channel still "arrived": the
+  device fired its `Rx` trace and the Bell pair service reported the pair.
+- `PartialTrace` left the discarded qubit in the memory of its owner and in
+  the records of the entity, so `QuantumMemory` listed qubits that no longer
+  existed and the records grew with every qubit ever created.
+- `QuantumPhyEntity::SetErrorModel(model, qubit)` applied the new model to the
+  time before the call, and had no effect on a qubit that did not exist yet.
+- `DistributeEprProtocol` took the receive callback of every quantum device
+  of its node, so a simulation could not receive qubits of its own, and it
+  read any packet that came with a qubit as one of its messages. It now
+  listens to the `Rx` trace source and marks its packets with a packet tag.
+- A quantum channel handed the receiver the packet object of the sender; it
+  now hands over a copy, as the channels of ns-3 do.
+- The noise of a channel used the `Delay` attribute as it was on arrival
+  rather than the time the qubit was on its way.
+- `QuantumPhyEntity` created a tensor network backend, and started ExaTN,
+  before `QuantumNetStackHelper::SetBackend` replaced it; and setting the
+  attribute `BackendType` on an existing entity did nothing. The backend is
+  now created when it is first used.
+- `TensorNetworkBackend` kept every tensor it had registered with ExaTN until
+  the end of the simulation. `Compact()` now releases the tensors that the
+  contracted network no longer uses.
+- `CuTensorNetBackend` stops with a message when it runs out of labels for
+  the legs of its tensors, after about a billion operations, instead of
+  overflowing.
+- A test of the nested distillation passed only with the default random seed:
+  it expected the round to succeed. See "Tests and examples".
 - Calls to ExaTN were wrapped in `assert()`, so an optimized or release build
   silently skipped them. Errors are now reported with `NS_ABORT_MSG`.
 - `examples/CMakeLists.txt` listed seven examples whose sources do not exist,
@@ -199,6 +251,18 @@ Other:
   "distill" and `Checkpoint()` are removed: "auto" finds a cheaper order by
   itself, so an application no longer has to tell the engine where its
   subcircuits end.
+
+Smaller changes of the interface:
+
+| Before | Now |
+| --- | --- |
+| `QuantumNode::AddQubit`, `QuantumNode::RemoveQubit` | Removed: only `QuantumPhyEntity` moves qubits, so that a memory cannot list a qubit the node does not hold |
+| `Ptr<QuantumMemory> QuantumNode::GetQuantumMemory()` | Returns `Ptr<const QuantumMemory>`: a simulation reads the memory |
+| `QuantumMemory(names)`, `QuantumNode()` | Removed; `QuantumPhyEntity::AddNode` creates the node and its memory |
+| A noise model implements `GetOperation` and `GetDescription` | It also implements `IsTimeAdditive` |
+| `void QuantumPhyEntity::AcceptQubit(...)` | Returns `bool`: false if the qubit was discarded on its way |
+| Any qubit name | A name must not start with `ancilla#`, the prefix of `AllocAncillaQubit()` |
+| `EntanglementSwapAdaptedHelper(qphyent)`, `EntanglementSwapAdaptedLocalHelper(qphyent)` | The constructors are `explicit` |
 
 ### ns-3 conventions
 
@@ -361,4 +425,20 @@ the names of the log components.
   has its own licence; `examples/netsquid-examples/README.md` says how to get
   them.
 - A GitHub Actions workflow builds ExaTN and ns-3 with the module and runs the
-  test suite, the examples and the ns-3 style check on every push.
+  test suite, the examples and the ns-3 style check on every push. It also
+  runs the tests with ten other random seeds, runs clang-tidy and Doxygen, and
+  builds a second time with the sanitizers of GCC (address, leak, undefined
+  behavior) to run the tests and the examples under them.
+- The checks are scripts of the module, so that a developer runs what the CI
+  runs: `utils/check-clang-tidy.sh`, `utils/check-doxygen.sh`, and
+  `utils/coverage.py` for the line coverage of the tests. `CONTRIBUTING.md`
+  lists them, with the rules for tests and changes.
+- The tests hold for every random seed. The sampled distillation is run many
+  times: each run is checked for the verdict it had, and the number of
+  successes is compared with the exact probability.
+- New tests: one round of distillation with `DistillationSourceApplication`
+  and `DistillationDestinationApplication`, which no test or example ran; what
+  the memories of the nodes list; a qubit that is discarded on its way; a
+  qubit and a packet that a simulation sends itself; events that wait for
+  qubits; reading a qubit without changing it; `SetErrorModel`.
+- `CITATION.cff` says how to cite the module.

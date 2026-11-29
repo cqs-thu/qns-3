@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <queue>
 #include <tuple>
 #include <unordered_map>
@@ -620,6 +621,13 @@ class CuTensorNetBackend::Impl
      */
     void Sweep();
 
+    /**
+     * Allocate a label for a leg.
+     *
+     * @return A mode that no tensor uses or has used.
+     */
+    Mode NewMode();
+
     std::unordered_map<uint32_t, Tensor> m_tensors; //!< The tensors, by id
     /// The tensors that hold each mode: one for an open mode, two for a joined one.
     std::unordered_map<Mode, std::array<uint32_t, 2>> m_holders;
@@ -637,9 +645,22 @@ class CuTensorNetBackend::Impl
     uint64_t m_nContractions{0}; //!< Number of contractions sent to the GPU
 };
 
+Mode
+CuTensorNetBackend::Impl::NewMode()
+{
+    // cuTensorNet labels the legs with 32-bit integers, and this backend
+    // never uses a label twice.
+    NS_ABORT_MSG_IF(m_nextMode == std::numeric_limits<Mode>::max(),
+                    "CuTensorNetBackend has no labels left for the legs of its tensors: the "
+                    "run applied about a billion gates and noise operations, which is more "
+                    "than the backend supports");
+    return m_nextMode++;
+}
+
 uint32_t
 CuTensorNetBackend::Impl::Add(Tensor tensor)
 {
+    NS_ABORT_MSG_IF(m_nextId == NONE, "CuTensorNetBackend has no tensor ids left");
     const uint32_t id = m_nextId++;
     for (const Mode mode : tensor.modes)
     {
@@ -684,8 +705,7 @@ CuTensorNetBackend::Impl::GenerateMixed(std::shared_ptr<const QuantumTensorData>
     tensor.modes.resize(2 * qubits.size());
     for (std::size_t i = 0; i < qubits.size(); ++i)
     {
-        const Legs legs{m_nextMode, m_nextMode + 1};
-        m_nextMode += 2;
+        const Legs legs{NewMode(), NewMode()};
         tensor.modes[i] = legs.bra;
         tensor.modes[qubits.size() + i] = legs.ket;
         m_legs[qubits[i]] = legs;
@@ -708,8 +728,7 @@ CuTensorNetBackend::Impl::GeneratePure(std::shared_ptr<const QuantumTensorData> 
     bra.extents.assign(qubits.size(), 2);
     for (const auto& qubit : qubits)
     {
-        const Legs legs{m_nextMode, m_nextMode + 1};
-        m_nextMode += 2;
+        const Legs legs{NewMode(), NewMode()};
         ket.modes.push_back(legs.ket);
         bra.modes.push_back(legs.bra);
         m_legs[qubit] = legs;
@@ -740,8 +759,7 @@ CuTensorNetBackend::Impl::Apply(std::shared_ptr<const QuantumTensorData> matrix,
     }
     for (const auto& qubit : qubits)
     {
-        const Legs legs{m_nextMode, m_nextMode + 1};
-        m_nextMode += 2;
+        const Legs legs{NewMode(), NewMode()};
         ket.modes.push_back(legs.ket);
         bra.modes.push_back(legs.bra);
         m_legs[qubit] = legs;
@@ -752,7 +770,7 @@ CuTensorNetBackend::Impl::Apply(std::shared_ptr<const QuantumTensorData> matrix,
     if (nKraus > 0)
     {
         // The two tensors share the mode that runs over the Kraus operators.
-        const Mode kraus = m_nextMode++;
+        const Mode kraus = NewMode();
         ket.modes.push_back(kraus);
         bra.modes.push_back(kraus);
         ket.extents.push_back(nKraus);
@@ -900,7 +918,7 @@ CuTensorNetBackend::Impl::ReduceBlock(const Block& block,
             Legs legs = m_legs.at(qubit);
             if (zero && qubit == *zero)
             {
-                const Mode projected = m_nextMode++;
+                const Mode projected = NewMode();
                 extra.push_back({{legs.ket, projected}, {2, 2}, m_projector, false});
                 legs.ket = projected;
             }

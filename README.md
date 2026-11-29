@@ -282,18 +282,25 @@ NS_LOG="QuantumBackend=info:QuantumPhyEntity=info|logic" ./ns3 run teleportation
   scripts written for the version that accompanied the paper.
 - `doc/decisions.md` records the design decisions and the reasons for them.
 - `doc/gpu.md` explains how to run on a GPU.
+- `CONTRIBUTING.md` lists the checks and the rules for a change.
 - The headers carry Doxygen comments for every class and method.
+
+To cite qns-3, see `CITATION.cff`.
 
 ## Development
 
 ```bash
-./test.py -s quantum                                    # tests
-./test.py -e teleportation-chain-adapted-example                    # one example as a test
-python3 utils/check-style-clang-format.py contrib/quantum   # ns-3 coding style
+./test.py -s quantum                                # tests
+./test.py -e teleportation-chain-adapted-example    # one example as a test
+contrib/quantum/utils/check-clang-tidy.sh           # clang-tidy with the checks of ns-3
+contrib/quantum/utils/check-doxygen.sh              # Doxygen warnings, as ns-3 finds them
 ```
 
-Every push runs `.github/workflows/ci.yml`, which builds ExaTN and ns-3 with
-the module in a clean Ubuntu 22.04 container and then runs these checks.
+Every push runs `.github/workflows/ci.yml`. It builds ExaTN and ns-3 with the
+module in a clean Ubuntu 22.04 container, runs the tests and the examples,
+also under the sanitizers of GCC and with other random seeds, and checks the
+coding style, clang-tidy and Doxygen. `CONTRIBUTING.md` has the full list,
+and says what the CI cannot check: the code that needs a GPU.
 
 ## License
 

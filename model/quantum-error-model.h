@@ -42,6 +42,22 @@ class QuantumErrorModel : public Object
     virtual QuantumOperation GetOperation(Time elapsed) const = 0;
 
     /**
+     * Check whether the noise of the model adds up over time: waiting for a
+     * time s and then for a time t must give the same noise as waiting for
+     * s + t.
+     *
+     * The memory of a node needs such a model. QuantumPhyEntity brings the
+     * memory noise of a qubit up to date whenever the qubit is used or read,
+     * and the state must not depend on how often that happens. A model that
+     * ignores the duration, such as DepolarizingErrorModel, describes one
+     * event (a transmission, a gate) and cannot be the noise of a memory.
+     *
+     * @return True if GetOperation(s + t) is GetOperation(s) followed by
+     *         GetOperation(t) for all durations s and t.
+     */
+    virtual bool IsTimeAdditive() const = 0;
+
+    /**
      * Describe the model, for logging.
      *
      * @return A one-line description.
@@ -66,6 +82,7 @@ class TimeDephasingErrorModel : public QuantumErrorModel
     static TypeId GetTypeId();
 
     QuantumOperation GetOperation(Time elapsed) const override;
+    bool IsTimeAdditive() const override;
     std::string GetDescription() const override;
 
   private:
@@ -93,6 +110,7 @@ class GateDephasingErrorModel : public QuantumErrorModel
      * @note The model ignores @p elapsed and uses its GateDuration attribute.
      */
     QuantumOperation GetOperation(Time elapsed) const override;
+    bool IsTimeAdditive() const override;
     std::string GetDescription() const override;
 
   private:
@@ -122,6 +140,7 @@ class DepolarizingErrorModel : public QuantumErrorModel
      * @note The model ignores @p elapsed.
      */
     QuantumOperation GetOperation(Time elapsed) const override;
+    bool IsTimeAdditive() const override;
     std::string GetDescription() const override;
 
     /**
@@ -132,7 +151,7 @@ class DepolarizingErrorModel : public QuantumErrorModel
     double GetFidelity() const;
 
   private:
-    double m_fidelity; //!< Probability that the qubit is left alone
+    double m_fidelity{1}; //!< Probability that the qubit is left alone
 };
 
 /**
@@ -154,10 +173,11 @@ class BitFlipErrorModel : public QuantumErrorModel
     static TypeId GetTypeId();
 
     QuantumOperation GetOperation(Time elapsed) const override;
+    bool IsTimeAdditive() const override;
     std::string GetDescription() const override;
 
   private:
-    double m_errorRate; //!< Probability that the qubit is flipped
+    double m_errorRate{0}; //!< Probability that the qubit is flipped
 };
 
 } // namespace ns3

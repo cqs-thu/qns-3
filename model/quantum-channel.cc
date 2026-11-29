@@ -85,7 +85,7 @@ QuantumChannel::TransmitStart(const std::string& qubit,
                                    &QuantumNetDevice::ReceiveQubit,
                                    dst,
                                    qubit,
-                                   packet);
+                                   packet->Copy());
 }
 
 std::size_t

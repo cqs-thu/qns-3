@@ -24,7 +24,7 @@ class EntanglementSwapAdaptedLocalHelper : public QuantumApplicationHelper
      *
      * @param qphyent The quantum physical entity of the network.
      */
-    EntanglementSwapAdaptedLocalHelper(Ptr<QuantumPhyEntity> qphyent);
+    explicit EntanglementSwapAdaptedLocalHelper(Ptr<QuantumPhyEntity> qphyent);
 };
 
 } // namespace ns3

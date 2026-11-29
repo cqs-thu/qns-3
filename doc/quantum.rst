@@ -37,6 +37,10 @@ Scope and Limitations
   stops with a message when it is chosen in a build without cuQuantum.
 * All noise is Pauli noise on single qubits: dephasing in memories and gates,
   depolarization or bit flips on quantum channels.
+* The noise of a memory must add up over time: waiting for a time s and then
+  for a time t must be the same as waiting for s + t. The module has one such
+  model, ``TimeDephasingErrorModel``. A model that ignores the waiting time is
+  refused as the noise of a memory.
 * A quantum channel links exactly two nodes and has a fixed delay. There is no
   photon loss model: a qubit that is sent always arrives.
 * The source of Bell pairs is not modeled: a node creates a pair in no time,
@@ -46,6 +50,15 @@ Scope and Limitations
   protocols.
 * An adapted protocol must have control flow whose timing does not depend on
   measurement outcomes. Protocols that repeat until success have to be sampled.
+* An adapted protocol keeps a measurement outcome in a qubit until the gate
+  that the outcome controls. It agrees with the sampled protocol when the
+  memory noise of that qubit is dephasing, which leaves a classical bit alone,
+  and when the gates of a node have the same noise, as with the default
+  models. ``EntanglementSwapAdaptedApplication`` rotates all repeaters when the
+  whole chain is ready, the sampled repeaters each when their two qubits are
+  there; with memory noise and links that are ready at different times the
+  two differ.
+* The results of a simulation are read before ``Simulator::Destroy()``.
 * An application acts on a qubit when its node holds it, and waits for a qubit
   that is still crossing a channel. The steps that a node does on its own run
   at fixed times after the start, given by the attributes
@@ -145,6 +158,15 @@ operations on the others, and it costs nothing for the qubits that are not
 involved. A number that a script reads is therefore the state at the time of
 reading: a pair that has waited for a second has dephased for a second.
 
+Reading a qubit must not change what a later reading finds. This holds when
+the noise of the memory adds up over time, which a model declares with
+``QuantumErrorModel::IsTimeAdditive``; ``QuantumPhyEntity`` refuses any other
+model as the noise of a memory. A simulation that adds a noise model of its
+own derives from ``QuantumErrorModel`` and answers that question; the test
+suite has an example, a memory that flips its qubits. One qubit can be given
+a model of its own with ``QuantumPhyEntity::SetErrorModel``; it holds until
+the qubit crosses a channel.
+
 Bell pair service
 ~~~~~~~~~~~~~~~~~
 
@@ -162,6 +184,13 @@ qubit arrives, after the delay and under the noise of the channel, the
 instance of the destination fires its trace source ``EprReceived``. No
 classical network is involved.
 
+The service listens to the trace source ``Rx`` of the quantum devices and
+marks its packets with a packet tag. A simulation can therefore send qubits of
+its own through the same devices with ``QuantumNetDevice::SendQubit``, and
+receive them with ``QuantumNetDevice::SetQubitReceiveCallback``. A qubit that
+is discarded while it crosses a channel does not arrive: no trace fires and
+no callback is called.
+
 Applications
 ~~~~~~~~~~~~
 
@@ -173,7 +202,10 @@ schedules the steps of its protocol with ``QuantumApplication::Schedule``, and
 stopping the application cancels the steps that have not run. A step that
 needs a qubit from another node is scheduled with
 ``QuantumApplication::ScheduleWhenOwned``: it runs when the node holds the
-qubit, so a classical message may overtake the qubit it is about. As in the
+qubit, so a classical message may overtake the qubit it is about. The
+condition is tested after the event that is running has finished and again
+right before the step runs, so a qubit that a node creates and sends in one
+event is never counted as held. As in the
 applications of ns-3, the attribute ``Remote`` holds the address and port of
 the peer and the attribute ``Local`` the address and port on which the
 application receives. The attribute ``PeerOwner`` holds the owner name of the
@@ -382,23 +414,67 @@ All examples take command-line arguments; try ``--help``.
   that are not redistributed here.
 
 The test suite ``quantum`` (``test/quantum-test-suite.cc``) checks the state
-operations, the noise models, the quantum channel (its delay, its noise, who
-holds a qubit on the way, and the classical limit), and every protocol: the
-exact variants against the sampled ones and against closed formulas. It runs
-network scenarios with
-all noise on both backends and compares the density matrices: teleportation,
-a repeater chain, a repeater that purifies before it swaps, and a star
-network that shares a GHZ state. In a build with cuTensorNet, on a machine
-with a GPU, the same scenarios and the exact nested distillation are also run
-on the cuTensorNet backend and compared with the tensor network backend.
+operations, the noise models, the quantum channel, and every protocol; the
+table under Validation says what is checked against what. It runs network
+scenarios with all noise on both backends and compares the density matrices:
+teleportation, a repeater chain, a repeater that purifies before it swaps, and
+a star network that shares a GHZ state. In a build with cuTensorNet, on a
+machine with a GPU, the same scenarios and the exact nested distillation are
+also run on the cuTensorNet backend and compared with the tensor network
+backend.
+
+The tests hold for every random seed. A protocol whose outcome is random, the
+sampled distillation, is run many times: every run is checked for the outcome
+it had, and the number of successes is compared with the exact probability.
 
 Validation
 ----------
 
-The tests compare teleportation with adapted control flow against the sampled
-protocol under all noise, chained entanglement swapping against the formula
-for Werner states, and one round of distillation against the formulas of
-[2]_. The performance of the module is evaluated in [1]_.
+Each line is something the model promises, and the test case that checks it.
+The expected values are computed in the tests from the formulas named here,
+not taken from an earlier run.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 60 40
+
+   * - Property
+     - Test case
+   * - Gates, measurement, post-selection and partial trace give the states of
+       the textbook; a contraction, in any order, changes no state
+     - State preparation, gates, measurement and partial trace
+   * - A qubit in a memory dephases as exp(-t / T); a gate adds its own
+       noise; reading a qubit, an operation of the simulator and a change of
+       model leave the noise of the time before as it is
+     - Memory noise and gate noise
+   * - A qubit arrives after the delay of the channel and has the noise of the
+       channel for the time of flight; on the way it is in no memory and
+       nobody can act on it; a discarded qubit does not arrive; an event that
+       waits for qubits runs when the last one has arrived
+     - Quantum channel and quantum net device
+   * - For qubits in the computational basis, a channel with
+       ``BitFlipErrorModel`` is a binary symmetric channel
+     - Quantum channel and quantum net device
+   * - Teleportation is perfect without noise; the two exact variants give
+       the state of the sampled protocol (``TeleportationAdaptedApplication``
+       under channel noise, ``TeleportationChainAdaptedApplication`` under all
+       noise)
+     - Teleportation, sampled and exact
+   * - Swapping along a chain of Werner pairs of fidelity F gives
+       1/4 + 3/4 ((4F - 1)/3)^n, for the sampled protocol and both exact
+       variants; ``EntanglementSwapAdaptedApplication`` also when the pairs are
+       distributed one after the other
+     - Entanglement swapping, sampled and exact (once per backend)
+   * - One round of distillation succeeds with the probability, and leaves the
+       fidelity, of the recurrence of [2]_ without twirling; a sampled round
+       succeeds that often; two levels follow the same recurrence
+     - Distillation, sampled and exact
+   * - The backends give the same density matrices on network scenarios with
+       all noise
+     - Network scenarios on both backends; Stabilizer backend on long
+       repeater chains; cuTensorNet backend against the tensor network backend
+
+The performance of the module is evaluated in [1]_.
 
 References
 ----------

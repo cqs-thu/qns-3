@@ -54,8 +54,9 @@ TeleportationAdaptedApplication::GetTypeId()
                           MakePointerAccessor(&TeleportationAdaptedApplication::m_input),
                           MakePointerChecker<Qubit>())
             .AddAttribute("LocalOperationDelay",
-                          "Wait between sharing the Bell pair and the local operations; it "
-                          "must cover the distribution of the pair.",
+                          "Time between the creation of the Bell pair and the local "
+                          "operations. The qubits involved are on the node, so the wait need "
+                          "not cover the distribution of the pair.",
                           TimeValue(MilliSeconds(100)),
                           MakeTimeAccessor(&TeleportationAdaptedApplication::m_delay),
                           MakeTimeChecker(Time(0)));

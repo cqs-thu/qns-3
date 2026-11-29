@@ -74,6 +74,13 @@ TimeDephasingErrorModel::GetOperation(Time elapsed) const
     return MakeDephasing(elapsed, m_coherenceTime);
 }
 
+bool
+TimeDephasingErrorModel::IsTimeAdditive() const
+{
+    // exp(-s / T) * exp(-t / T) = exp(-(s + t) / T): two waits compose into one.
+    return true;
+}
+
 std::string
 TimeDephasingErrorModel::GetDescription() const
 {
@@ -110,6 +117,12 @@ GateDephasingErrorModel::GetOperation(Time elapsed) const
 {
     NS_LOG_FUNCTION(this << elapsed);
     return MakeDephasing(m_gateDuration, m_coherenceTime);
+}
+
+bool
+GateDephasingErrorModel::IsTimeAdditive() const
+{
+    return false;
 }
 
 std::string
@@ -152,6 +165,12 @@ DepolarizingErrorModel::GetOperation(Time elapsed) const
         {m_fidelity, error, error, error}};
 }
 
+bool
+DepolarizingErrorModel::IsTimeAdditive() const
+{
+    return false;
+}
+
 std::string
 DepolarizingErrorModel::GetDescription() const
 {
@@ -190,6 +209,12 @@ BitFlipErrorModel::GetOperation(Time elapsed) const
     return {{QuantumGate::IDENTITY, QuantumGate::PAULI_X},
             {QuantumMatrix::IDENTITY, QuantumMatrix::PAULI_X},
             {1 - m_errorRate, m_errorRate}};
+}
+
+bool
+BitFlipErrorModel::IsTimeAdditive() const
+{
+    return false;
 }
 
 std::string

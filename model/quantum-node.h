@@ -42,10 +42,8 @@ class QuantumNode : public Object
      */
     static TypeId GetTypeId();
 
-    QuantumNode();
-
     /**
-     * Constructor.
+     * Constructor; QuantumPhyEntity::AddNode() calls it.
      *
      * @param qphyent The quantum physical entity the node belongs to.
      * @param owner Unique owner name of the node.
@@ -74,11 +72,12 @@ class QuantumNode : public Object
     Ptr<QuantumPhyEntity> GetQuantumPhyEntity() const;
 
     /**
-     * Get the quantum memory.
+     * Get the quantum memory, to read which qubits the node holds.
+     * QuantumPhyEntity alone changes it.
      *
      * @return The memory holding the qubits the node owns.
      */
-    Ptr<QuantumMemory> GetQuantumMemory() const;
+    Ptr<const QuantumMemory> GetQuantumMemory() const;
 
     /**
      * Set the address at which the applications of other nodes reach this node.
@@ -112,7 +111,8 @@ class QuantumNode : public Object
      * the applications that send to it can therefore run in any order. This is
      * used while a simulation is set up, not while it runs.
      *
-     * @param service Name of the service; see QuantumChannel::GetServiceName().
+     * @param service Name of the service: any string that the two ends of a
+     *                protocol agree on.
      * @return The UDP port of the service.
      */
     uint16_t GetServicePort(const std::string& service);
@@ -124,21 +124,6 @@ class QuantumNode : public Object
      * @return The address of the node combined with the UDP port of the service.
      */
     Address GetServiceAddress(const std::string& service);
-
-    /**
-     * Take ownership of a qubit.
-     *
-     * @param qubit Name of the qubit.
-     */
-    void AddQubit(const std::string& qubit);
-
-    /**
-     * Give up ownership of a qubit.
-     *
-     * @param qubit Name of the qubit.
-     * @return True if the node owned the qubit.
-     */
-    bool RemoveQubit(const std::string& qubit);
 
     /**
      * Check whether the node owns a qubit.
@@ -202,6 +187,9 @@ class QuantumNode : public Object
     void DoDispose() override;
 
   private:
+    /// The entity moves the qubits in and out of the memory of the node.
+    friend class QuantumPhyEntity;
+
     /**
      * Look for the address of the node.
      *
