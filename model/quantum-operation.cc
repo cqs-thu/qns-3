@@ -24,7 +24,7 @@ QuantumOperation::QuantumOperation(const std::vector<std::string>& names,
     NS_ABORT_MSG_IF(names.size() != gates.size() || probabilities.size() != gates.size(),
                     "A quantum operation needs one name and one probability per gate");
     const double total = std::accumulate(probabilities.begin(), probabilities.end(), 0.0);
-    NS_ABORT_MSG_IF(std::abs(total - 1.0) > QNS_EPSILON,
+    NS_ABORT_MSG_IF(std::abs(total - 1.0) > QUANTUM_EPSILON,
                     "The probabilities of a quantum operation must sum to 1, got " << total);
 
     m_kraus.reserve(gates.size());

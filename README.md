@@ -86,7 +86,7 @@ location:
 ```bash
 export OMP_NUM_THREADS=1
 ./test.py -s quantum
-./ns3 run "distill-nested-adapt-example --nPairs=8"
+./ns3 run "distillation-nested-adapted-example --nPairs=8"
 ```
 
 The example prints the exact success probability and fidelity of a nested
@@ -94,7 +94,7 @@ distillation of eight Bell pairs:
 
 ```text
 Probability that all rounds succeed: 0.762455
-Fidelity of the distilled pair: 0.869377
+Fidelity of the distilled pair: 0.8765
 ```
 
 ## Performance: set OMP_NUM_THREADS
@@ -102,7 +102,7 @@ Fidelity of the distilled pair: 0.869377
 ExaTN runs every tensor contraction on all cores unless the environment
 variable `OMP_NUM_THREADS` says otherwise. The tensors of a network simulation
 are tiny, so starting the threads costs far more than the contraction. On a
-128-core server the test suite takes 65 s by default and 0.5 s with
+128-core server the test suite takes 65 s by default and 0.4 s with
 `OMP_NUM_THREADS=1`. Set the variable before you run anything.
 
 ## Running on a GPU
@@ -118,21 +118,64 @@ Every example takes command-line arguments; run it with `--help` to see them.
 
 | Example | Protocol | Result |
 | --- | --- | --- |
-| `telep-lin-example` | Teleportation along a chain of nodes | Sampled |
-| `telep-lin-adapt-example` | Teleportation along a chain of nodes | Exact |
-| `ent-swap-example` | Entanglement swapping along a chain | Sampled |
-| `ent-swap-adapt-example` | Entanglement swapping along a chain | Exact |
-| `ent-swap-adapt-local-example` | Entanglement swapping along a long chain | Exact |
-| `distill-nested-example` | Nested entanglement distillation | Sampled |
-| `distill-nested-adapt-example` | Nested entanglement distillation | Exact |
+| `teleportation-chain-example` | Teleportation along a chain of nodes | Sampled |
+| `teleportation-chain-adapted-example` | Teleportation along a chain of nodes | Exact |
+| `entanglement-swap-example` | Entanglement swapping along a chain | Sampled |
+| `entanglement-swap-adapted-example` | Entanglement swapping along a chain | Exact |
+| `entanglement-swap-adapted-local-example` | Entanglement swapping along a long chain | Exact |
+| `distillation-nested-example` | Nested entanglement distillation | Sampled |
+| `distillation-nested-adapted-example` | Nested entanglement distillation | Exact |
 
 `examples/netsquid-examples` holds the [NetSquid](https://netsquid.org)
-scripts that the paper compares against. They are not part of the build.
+scripts that the paper compares against. They are not part of the build, and
+they need two files of the NetSquid installation that this repository may not
+redistribute; `examples/netsquid-examples/README.md` says which.
+
+## Backends
+
+A backend stores the quantum state. There are two, and a simulation chooses
+one.
+
+| | `ns3::TensorNetworkBackend` | `ns3::StabilizerBackend` |
+| --- | --- | --- |
+| States | Any | Stabilizer states, and one of them under Pauli errors: basis states, Bell pairs, Werner pairs, GHZ states |
+| Gates | Any | Clifford gates: H, S, CNOT, CZ, SWAP, the Pauli gates, and any matrix that is one |
+| Noise | Any, exact | Pauli noise (dephasing, depolarizing): exact for small groups of entangled qubits, sampled for large ones |
+| Cost grows with | The size of the tensors | The size of the groups of entangled qubits, not the size of the network |
+| Use it for | Arbitrary states; exact protocols that need non-Clifford gates | Long repeater chains and large networks |
+
+The tensor network backend is the default. To choose the other one:
+
+```bash
+./ns3 run "entanglement-swap-example --nNodes=64 --ns3::QuantumPhyEntity::BackendType=ns3::StabilizerBackend"
+```
+
+```cpp
+QuantumNetStackHelper stack;
+stack.SetBackend("ns3::StabilizerBackend");          // for this network
+Config::SetDefault("ns3::QuantumPhyEntity::BackendType",
+                   TypeIdValue(StabilizerBackend::GetTypeId()));   // or for every network
+```
+
+When the stabilizer backend is given a state or a gate that it cannot hold,
+such as a Toffoli gate, it stops with a message that says so. It never
+approximates. Where both backends apply they give the same results: a chain of
+64 nodes yields the fidelity 0.253238 on both, in 6.7 s on the tensor network
+backend and in 0.2 s on the stabilizer backend. Driven directly, without a
+classical network, the stabilizer backend swaps entanglement along a million
+Bell pairs in 14 s.
+
+`entanglement-swap-example`, `entanglement-swap-adapted-example`, `entanglement-swap-adapted-local-example`
+and `distillation-nested-example` run on both backends. The teleportation examples
+teleport a state that is not a stabilizer state, and
+`distillation-nested-adapted-example` uses Toffoli gates, so these need the tensor
+network backend.
 
 ## Writing a simulation
 
 A simulation script builds a classical ns-3 network, turns its nodes into
-quantum nodes, and installs quantum applications:
+quantum nodes, links them with quantum channels, and installs quantum
+applications:
 
 ```cpp
 // What to report when the protocol has finished.
@@ -151,13 +194,19 @@ nodes.Create(2);
 QuantumNetStackHelper stack;
 Ptr<QuantumPhyEntity> qphyent = stack.Install(nodes, {"Alice", "Bob"});
 
-Ptr<QuantumChannel> channel = CreateObject<QuantumChannel>("Alice", "Bob");
-qphyent->SetDepolarModel(channel, 0.95);                        // channel noise
-qphyent->GetQuantumNode("Alice")->SetTimeModel(Seconds(20));    // memory noise
+QuantumChannelHelper link;                                  // the quantum channel
+link.SetChannelAttribute("Delay", TimeValue(MicroSeconds(100)));
+link.SetChannelAttribute("ErrorModel",
+                         PointerValue(CreateObjectWithAttributes<DepolarizingErrorModel>(
+                             "Fidelity", DoubleValue(0.95))));
+link.Install(nodes);
+qphyent->GetQuantumNode("Alice")->SetMemoryDephasing(Seconds(20));    // memory noise
 
-DistillNestedAdaptHelper helper(qphyent, channel);
-helper.SetAttribute("SrcQubits", PointerValue(aliceQubits));    // A0, A1, ...
-helper.SetAttribute("DstQubits", PointerValue(bobQubits));      // B0, B1, ...
+DistillationNestedAdaptedHelper helper(qphyent, "Alice", "Bob");
+const std::vector<std::string> aliceQubits{"A0", "A1"};
+const std::vector<std::string> bobQubits{"B0", "B1"};
+helper.SetAttribute("SrcQubits", AttributeContainerValue<StringValue>(aliceQubits));
+helper.SetAttribute("DstQubits", AttributeContainerValue<StringValue>(bobQubits));
 helper.SetAttribute("FlagQubit", StringValue("Flag"));
 ApplicationContainer apps = helper.Install();
 apps.Get(0)->TraceConnectWithoutContext("Finished", MakeBoundCallback(&Report, qphyent));
@@ -171,22 +220,35 @@ application fires the trace source `Finished` when its protocol ends, and the
 script reads what it wants from `QuantumPhyEntity` at that moment:
 `PeekDensityMatrix`, `CalculateFidelity`, `PostSelect`, `Measure`.
 
-To write a new protocol, derive an application from `QuantumApplication`,
-operate on qubits through `QuantumPhyEntity`, and exchange classical messages
-with `SendMessage` and `HandleMessage`. A protocol that needs entanglement
-asks the Bell pair service of its node, as a transport protocol asks IP:
+A quantum channel is both things that the name means. It is an ns-3
+`Channel` between two `QuantumNetDevice` objects: a qubit that one node sends
+arrives at the other after the `Delay`, and belongs to nobody on the way. And
+it is a channel of quantum information, a map on the state of the qubit: its
+`ErrorModel` gives the noise for the time of flight. Memory noise and gate
+noise belong to the node; a qubit gets the memory noise for the time it has
+waited when it is next used or read.
+
+To write a new protocol, derive an application from `QuantumApplication` and
+operate on qubits through `QuantumPhyEntity`. A classical message is a
+`QuantumProtocolHeader`, which carries bits and names; send it with
+`SendMessage` and receive it in `HandleMessage`. Schedule the steps of the
+protocol with `Schedule`, so that stopping the application cancels them. A
+protocol that needs entanglement asks the Bell pair service of its node, as a
+transport protocol asks IP, and acts when the qubit has arrived:
 
 ```cpp
-GetEprProtocol()->DistributeEpr("Bob", {"A0", "B0"});   // keep A0, send B0 to Bob
+SendMessage(QuantumProtocolHeader({outcomeZ, outcomeX}));   // two measurement outcomes
+GetEprProtocol()->DistributeEpr("Bob", {"A0", "B0"});       // keep A0, send B0 to Bob
+ScheduleWhenOwned("Bob", {"B0"}, &MyApplication::Proceed, this);   // run when Bob holds B0
 ```
- `model/telep-app.cc` is a short
-example of a sampled protocol and `model/telep-adapt-app.cc` of its exact
+`model/teleportation-source-application.cc` is a short example of a sampled
+protocol and `model/teleportation-adapted-application.cc` of its exact
 counterpart.
 
 To follow what a simulation does, turn on the logs of the state operations:
 
 ```bash
-NS_LOG="QuantumNetworkSimulator=info:QuantumPhyEntity=info|logic" ./ns3 run telep-lin-adapt-example
+NS_LOG="QuantumBackend=info:QuantumPhyEntity=info|logic" ./ns3 run teleportation-chain-adapted-example
 ```
 
 ## Documentation
@@ -203,7 +265,7 @@ NS_LOG="QuantumNetworkSimulator=info:QuantumPhyEntity=info|logic" ./ns3 run tele
 
 ```bash
 ./test.py -s quantum                                    # tests
-./test.py -e telep-lin-adapt-example                    # one example as a test
+./test.py -e teleportation-chain-adapted-example                    # one example as a test
 python3 utils/check-style-clang-format.py contrib/quantum   # ns-3 coding style
 ```
 

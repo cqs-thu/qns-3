@@ -13,8 +13,6 @@
 #include "ns3/socket.h"
 #include "ns3/udp-socket-factory.h"
 
-#include <algorithm>
-
 namespace ns3
 {
 
@@ -54,22 +52,16 @@ QuantumMessenger::Listen(const Address& local)
 }
 
 void
-QuantumMessenger::SendTo(const std::string& message, const Address& to, uint32_t minSize)
+QuantumMessenger::SendTo(Ptr<Packet> packet, const Address& to)
 {
-    NS_LOG_FUNCTION(this << message << to << minSize);
+    NS_LOG_FUNCTION(this << packet << to);
     NS_ABORT_MSG_UNLESS(IsOpen(), "A messenger must be opened before it can send");
-    NS_ABORT_MSG_IF(message.find('\0') != std::string::npos,
-                    "A message may not contain a null character");
     if (!m_sendSocket)
     {
         m_sendSocket = Socket::CreateSocket(m_node, UdpSocketFactory::GetTypeId());
         m_sendSocket->SetRecvCallback(MakeCallback(&QuantumMessenger::HandleRead, this));
     }
-
-    // The payload is the null-terminated message, padded to the minimum size.
-    std::vector<uint8_t> payload(std::max<std::size_t>(message.size() + 1, minSize), 0);
-    std::copy(message.begin(), message.end(), payload.begin());
-    m_sendSocket->SendTo(Create<Packet>(payload.data(), payload.size()), 0, to);
+    m_sendSocket->SendTo(packet, 0, to);
 }
 
 void
@@ -97,46 +89,11 @@ QuantumMessenger::HandleRead(Ptr<Socket> socket)
     Address from;
     while (Ptr<Packet> packet = socket->RecvFrom(from))
     {
-        std::vector<uint8_t> payload(packet->GetSize());
-        packet->CopyData(payload.data(), payload.size());
-        const std::string message(payload.begin(), std::find(payload.begin(), payload.end(), 0));
         if (!m_handler.IsNull())
         {
-            m_handler(message, from);
+            m_handler(packet, from);
         }
     }
-}
-
-std::string
-QuantumMessenger::Join(const std::vector<std::string>& fields)
-{
-    std::string message;
-    for (std::size_t i = 0; i < fields.size(); ++i)
-    {
-        NS_ABORT_MSG_IF(fields[i].find(DELIMITER) != std::string::npos,
-                        "The message field " << fields[i] << " contains the delimiter "
-                                             << DELIMITER);
-        message += (i == 0 ? "" : std::string(1, DELIMITER)) + fields[i];
-    }
-    return message;
-}
-
-std::vector<std::string>
-QuantumMessenger::Split(const std::string& message)
-{
-    std::vector<std::string> fields;
-    std::size_t start = 0;
-    while (true)
-    {
-        const std::size_t end = message.find(DELIMITER, start);
-        fields.push_back(message.substr(start, end - start));
-        if (end == std::string::npos)
-        {
-            break;
-        }
-        start = end + 1;
-    }
-    return fields;
 }
 
 } // namespace ns3

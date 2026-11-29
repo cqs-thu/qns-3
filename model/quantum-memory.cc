@@ -29,7 +29,8 @@ QuantumMemory::GetTypeId()
 }
 
 QuantumMemory::QuantumMemory(const std::vector<std::string>& qubits)
-    : m_qubits(qubits)
+    : m_qubits(qubits),
+      m_index(qubits.begin(), qubits.end())
 {
     NS_LOG_FUNCTION(this << qubits.size());
 }
@@ -39,18 +40,18 @@ QuantumMemory::AddQubit(const std::string& qubit)
 {
     NS_LOG_FUNCTION(this << qubit);
     m_qubits.push_back(qubit);
+    m_index.insert(qubit);
 }
 
 bool
 QuantumMemory::RemoveQubit(const std::string& qubit)
 {
     NS_LOG_FUNCTION(this << qubit);
-    auto it = std::find(m_qubits.begin(), m_qubits.end(), qubit);
-    if (it == m_qubits.end())
+    if (!m_index.erase(qubit))
     {
         return false;
     }
-    m_qubits.erase(it);
+    m_qubits.erase(std::find(m_qubits.begin(), m_qubits.end(), qubit));
     return true;
 }
 
@@ -77,7 +78,7 @@ QuantumMemory::GetQubits() const
 bool
 QuantumMemory::HasQubit(const std::string& qubit) const
 {
-    return std::find(m_qubits.begin(), m_qubits.end(), qubit) != m_qubits.end();
+    return m_index.count(qubit) > 0;
 }
 
 } // namespace ns3

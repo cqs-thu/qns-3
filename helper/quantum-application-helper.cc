@@ -9,9 +9,9 @@
 #include "ns3/abort.h"
 #include "ns3/address.h"
 #include "ns3/node.h"
-#include "ns3/pointer.h"
 #include "ns3/quantum-node.h"
 #include "ns3/quantum-phy-entity.h"
+#include "ns3/string.h"
 
 namespace ns3
 {
@@ -20,7 +20,6 @@ QuantumApplicationHelper::QuantumApplicationHelper(TypeId typeId, Ptr<QuantumPhy
     : ApplicationHelper(typeId),
       m_qphyent(qphyent)
 {
-    SetAttribute("QPhyEntity", PointerValue(qphyent));
 }
 
 ApplicationContainer
@@ -43,10 +42,25 @@ QuantumApplicationHelper::SetHome(const std::string& owner)
 }
 
 void
+QuantumApplicationHelper::SetPeer(const std::string& owner)
+{
+    m_peerOwner = owner;
+    m_peerService.clear();
+}
+
+void
 QuantumApplicationHelper::SetPeer(const std::string& owner, const std::string& service)
 {
     m_peerOwner = owner;
     m_peerService = service;
+}
+
+std::string
+QuantumApplicationHelper::MakeServiceName(const std::string& protocol,
+                                          const std::string& srcOwner,
+                                          const std::string& dstOwner)
+{
+    return protocol + ":" + srcOwner + "->" + dstOwner;
 }
 
 void
@@ -68,6 +82,10 @@ QuantumApplicationHelper::DoInstall(Ptr<Node> node)
         m_factory.Set("Local", AddressValue(quantumNode->GetServiceAddress(m_service)));
     }
     if (!m_peerOwner.empty())
+    {
+        m_factory.Set("PeerOwner", StringValue(m_peerOwner));
+    }
+    if (!m_peerService.empty())
     {
         m_factory.Set(
             "Remote",

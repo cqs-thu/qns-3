@@ -28,13 +28,16 @@ owner holds the qubits.
   exact simulation needs the joint state.
 - Rejected: one state per node.
 
-### 3. The tensor engine is hidden
+### 3. The state is behind a backend interface
 
-Only `model/quantum-network-simulator.cc` includes ExaTN. The rest of the
-module, and every user, talks to `QuantumPhyEntity`.
+`QuantumBackend` is the interface to the stored quantum state. The entity
+`QuantumPhyEntity` is its only user, and scripts and applications talk to the
+entity. Only `model/tensor-network-backend.cc` includes ExaTN. See decisions
+18 to 21 for the backends.
 
-- Why: the backend can be replaced by changing one file. ExaTN headers also
-  define macros and compiler flags that break ns-3 headers.
+- Why: a backend can be added or replaced without touching the protocols.
+  ExaTN headers also define macros and compiler flags that break ns-3
+  headers.
 
 ### 4. Names, not handles
 
@@ -92,9 +95,10 @@ addresses when they install the application: both ends ask
   is installed, as for `UdpEchoClientHelper`.
 - Rejected: a port counter (`AllocPort`, `GetNextPort() - 1`), which made a
   helper guess the port its peer would get. Also rejected, after a first
-  attempt: string attributes `PeerOwner` and `PeerService` resolved at the
-  moment a message is sent. That worked, but it is not how ns-3 applications
-  name a peer.
+  attempt: resolving an owner name and a service name at the moment a message
+  is sent. That worked, but it is not how ns-3 applications name a peer.
+- The attribute `PeerOwner` of today is something else: it names the node for
+  the quantum side of a protocol (decision 28). Messages still go to `Remote`.
 - Not from ns-3: the port registry itself. In ns-3 the script chooses port
   numbers; here `GetServicePort` chooses them, because one node can run
   several instances of a protocol and each needs its own port.
@@ -105,24 +109,35 @@ addresses when they install the application: both ends ask
 `GetEprProtocol()->DistributeEpr(dstOwner, epr)`.
 
 - Why: this is how ns-3 protocols are reached (`node->GetObject<Ipv4>()`).
-- It listens on the fixed UDP port `DistributeEprProtocol::PORT`, as ns-3
-  routing protocols do (`AODV_PORT`). It finds the IP address of an owner
-  through `QuantumPhyEntity`, which acts as a directory. ns-3 has no name
-  service, so this lookup is ours.
+- It sends the second qubit through the quantum device that links the node to
+  the destination (decision 24), with a packet that names the two qubits. It
+  uses no classical network. An earlier version announced the qubit by a UDP
+  message on a fixed port; the qubit then "arrived" when the message did.
 - Rejected: one pair of applications for every ordered pair of nodes, found
   through a map in `QuantumPhyEntity`. That installed n² applications.
 
-### 10. One class sends and receives classical messages
+### 10. Classical messages are ns-3 headers
 
-`QuantumMessenger` wraps the UDP socket. Applications and
-`DistributeEprProtocol` share it.
+A classical message is a packet with a `QuantumProtocolHeader`, which carries
+a list of bits (measurement outcomes, a verdict) and a list of names (qubits,
+owners). `QuantumMessenger` wraps the UDP sockets of an application. The
+packet that travels with a qubit carries the same header.
+
+- Why: ns-3 protocols put their data in `Header` subclasses, so that a
+  packet can be printed, traced and checked.
+- Rejected, after a first version: text with a delimiter between the fields.
+  A name could then not contain the delimiter.
+- One header for all protocols, as `SeqTsHeader` serves several ns-3
+  applications, not one header per protocol: the messages differ only in how
+  many bits and names they carry.
 
 ### 11. Helpers derive from `ApplicationHelper`
 
 Each protocol has a helper whose constructor sets the attributes that the
-roles of the protocol share. Two helpers (`EntSwapAdaptHelper`,
-`EntSwapAdaptLocalHelper`) set nothing beyond the type; they are kept so that
-every protocol is installed the same way.
+roles of the protocol share. Two helpers (`EntanglementSwapAdaptedHelper`,
+`EntanglementSwapAdaptedLocalHelper`) set nothing beyond the type. They are
+kept: two examples and the tests install through them, and every protocol is
+then installed the same way.
 
 ## Physics
 
@@ -130,7 +145,8 @@ every protocol is installed the same way.
 
 `QuantumErrorModel::GetOperation(elapsed)` returns a `QuantumOperation`, a
 mixture of gates. `QuantumPhyEntity` applies memory noise to a qubit before
-every gate, controlled gate and measurement on it.
+every gate, controlled gate and measurement on it, and when its state is read
+(decision 27).
 
 - Why: the exact protocols and the sampled protocols then see the same noise.
   Before, the controlled corrections skipped it.
@@ -182,6 +198,113 @@ is not faster, because the tensors are far too small.
   behind the interface of decision 3. It runs on NVIDIA GPUs only, so a CPU
   engine is needed next to it.
 
+## Backends
+
+### 18. Two backends, chosen the ns-3 way
+
+`QuantumBackend` is an abstract `ns3::Object`. `TensorNetworkBackend` takes
+any state and gate; `StabilizerBackend` takes Clifford gates and Pauli noise
+and scales to large networks. `QuantumPhyEntity` creates the one named by its
+attribute `BackendType`, as `TcpL4Protocol` creates the congestion control
+named by `SocketType`. `QuantumNetStackHelper::SetBackend(type, attributes...)`
+does the same for one network, as `PointToPointHelper::SetQueue` does.
+
+- The public methods of the interface check arguments and log, and call
+  private virtual `Do` methods, as `PropagationLossModel::CalcRxPower` calls
+  `DoCalcRxPower`. The rule that picks a measurement outcome from a random
+  sample is in the base class, so both backends pick the same outcome.
+- `Contract(optimizer)` became `Compact()`: "simplify the stored state" means
+  something for every backend, a contraction order does not.
+- Rejected: a compile-time switch between backends, and a backend that is not
+  an `Object`. Neither can be chosen from the command line.
+
+### 19. Our own stabilizer backend, not Stim
+
+Stim is the fastest stabilizer simulator for one large circuit run many
+times. A network simulation asks for something else, so the backend is
+written for it, in about 1400 lines without a dependency:
+
+- **Blocks.** The state is a list of independent blocks of entangled qubits.
+  The cost of an operation is that of its block. Stim keeps one table for all
+  qubits, whose size grows with the square of their number. With all qubits
+  of a swapping chain alive at once, as the memories of a network are, Stim
+  1.16 takes 3.9 s for 1,000 pairs, 106 s for 3,000, and did not finish
+  10,000 in ten minutes; this backend takes 0.011 s, 0.04 s and 0.1 s, and
+  14 s for a million.
+- **Mixed states.** A block may have fewer generators than qubits, so
+  discarding a qubit is exact. Stim holds pure states only.
+- **Names.** Qubits are created and discarded by name during a simulation.
+- What Stim does better: when the same circuit is rewritten to reuse four
+  qubits, Stim runs a million swaps in 7.7 s, as fast as this backend; one
+  very large entangled block, such as a big error-correcting code, is faster
+  in Stim; and Stim can draw thousands of samples of one circuit at once.
+- Rejected: wrapping Stim. It would add a dependency and keep none of the
+  three properties above.
+
+### 20. Pauli noise is exact in small blocks and sampled in large ones
+
+A Pauli error flips the signs of the generators it anticommutes with, and
+nothing else. A block with r generators therefore stores the probability of
+each of its 2^r sign patterns, and Pauli noise mixes them. This is the exact
+density matrix: one run gives the exact fidelity, where a sampling simulator
+needs many runs. Beyond `MaxExactGenerators` a block draws one pattern and
+continues as a sample.
+
+- Why: exact results are the point of this simulator, and the groups of
+  entangled qubits of a network are small, so the table is small.
+- The tests rely on it: both backends must agree to 1e-9 on network
+  protocols with noise, which is a much stronger check than a statistical
+  one.
+
+### 21. A backend refuses what it cannot hold
+
+The stabilizer backend recognizes gates and states from their matrices. A
+matrix that is a Clifford gate is accepted, whatever its name; a Toffoli gate
+or a state that is not a stabilizer state stops the simulation with a message
+that names the tensor network backend.
+
+- Why: a silent approximation would give wrong numbers that look right.
+
+## ns-3 conventions
+
+### 23. The design is checked against ns-3 itself
+
+The module was compared with the documentation and the source of ns-3.49,
+point by point; `CHANGES.md` lists what was changed and the ns-3 class or
+sentence it follows. Three rules came out of it:
+
+- An application schedules the steps of its protocol with
+  `QuantumApplication::Schedule`, and stopping it cancels the steps that have
+  not run, as `UdpEchoClient::CancelEvents` does.
+- An application reaches the quantum state through its node, as it reaches a
+  socket, not through an attribute that every application repeats.
+- A value given to a constructor is also a read-only attribute, as the
+  `SystemId` of `Node` is. A list of names is an `AttributeContainerValue`.
+
+Names follow the ns-3 coding style, which asks for no abbreviations, one
+class per file named after it, and the suffix of the base class:
+
+- An application is `<Protocol><Role>Application` in
+  `<protocol>-<role>-application.h`: `TeleportationSourceApplication`, where
+  the paper's code had `TelepSrcApp` in `telep-app.h`. "Telep", "EntSwap" and
+  "Distill" became "Teleportation", "EntanglementSwap" and "Distillation";
+  "Src" and "Dst" became "Source" and "Destination"; "Adapt" became "Adapted";
+  "Lin" became "Chain". `CHANGES.md` has the full table.
+- A noise model is `<Mechanism>ErrorModel`, as `RateErrorModel` is in ns-3:
+  `TimeDephasingErrorModel`, `GateDephasingErrorModel`,
+  `DepolarizingErrorModel`. The entity names its defaults by role, because any
+  model can be plugged in: `DefaultMemoryErrorModel`, `DefaultGateErrorModel`,
+  `DefaultChannelErrorModel`.
+
+Kept on purpose although ns-3 does it differently:
+
+- The two warnings of the tensor network backend go to `std::cerr`, not to
+  `NS_LOG_WARN`: logging is compiled out of optimized builds, where the
+  warnings matter most (decision 15).
+- `ExaTN_DIR` names the location of ExaTN. That is the name CMake itself
+  uses for a library that ships a package file; `NS3_WITH_...` is for
+  libraries that do not.
+
 ## Tests
 
 ### 17. Tests compare with formulas, and exact with sampled
@@ -190,32 +313,147 @@ Each protocol is checked against a closed formula (Werner-state swapping, the
 Bell-diagonal distillation recurrence), and its exact variant against its
 sampled variant.
 
-## Planned: the quantum physical layer
+### 22. Tests are network scenarios
 
-Not implemented yet. Today a Bell pair "arrives" when a classical message says
-so, and `DistillNestedAdaptApp` waits a fixed `EprInterval` for it.
+A test is a network protocol with nodes, channels, noise and timing:
+teleportation, a repeater chain, purification, a star network. The two
+backends are compared on such scenarios, not on random circuits.
 
-The plan follows the physical layer of ns-3, where a channel owns the delay
-and the loss, and the receiver decides what was received:
+- Why: this is a network simulator. A random circuit says little about what
+  a user runs, and a failing one is hard to read.
 
-- `QuantumChannel` becomes an `ns3::Channel` between two quantum devices, with
-  a delay (length divided by speed), a loss and a `QuantumErrorModel`.
-- A node sends a qubit into the channel. The channel schedules the arrival
-  after the delay, applies the noise of the flight, gives the qubit to the
-  receiver and fires a trace source.
-- Applications act when the qubit arrives, so `EprInterval` disappears.
+## Physical layer
 
-The classical case is the special case of qubits prepared and measured in the
-computational basis: a bit-flip channel is a binary symmetric channel (the
-`RateErrorModel` of ns-3), loss is a dropped packet, and dephasing has no
-effect. A test should check this limit. Two things do not carry over: a qubit
-cannot be copied, so a quantum channel never broadcasts, and the state stays
-in `QuantumPhyEntity` rather than in the receiving device.
+### 24. A quantum channel is an ns-3 channel and a quantum channel
+
+"Channel" means two things. In ns-3 it is the medium between net devices. In
+quantum information it is a completely positive trace-preserving map.
+`QuantumChannel` is both: it derives from `ns3::Channel` and links two
+`QuantumNetDevice` objects; a qubit sent into it arrives after the attribute
+`Delay`, and on arrival it has undergone the map that the attribute
+`ErrorModel` gives for the time of flight.
+
+- Why do it at all: before, a channel was a pair of owner names. A Bell pair
+  "arrived" when a classical message said so, the delay of a link was an
+  attribute of an application (`EprInterval`), and the noise of a link was
+  stored in the entity. A link now owns its delay and its noise, as in ns-3,
+  and this was the largest part of the module that did not follow ns-3.
+- Why one class for both meanings: the two fit. The ns-3 channel decides when
+  the qubit arrives; the map says in what state. A user who knows either
+  meaning finds what they expect.
+- The classical case is a special case: for qubits in the computational
+  basis, a channel with `BitFlipErrorModel` is a binary symmetric channel,
+  which is what `RateErrorModel` is for bits, and dephasing does nothing. A
+  test checks this on both backends.
+- What does not carry over from ns-3: a qubit cannot be copied, so a quantum
+  channel has two ends and never broadcasts; and the state of the qubit stays
+  in `QuantumPhyEntity`, because it may be entangled with qubits elsewhere.
+  The channel moves the right to act on the qubit.
+- A qubit in flight is in no memory. Nobody can act on it or read it, not even
+  the simulator's own owner. A step that needs it waits (decision 28).
+- Not modeled: loss of a qubit, a channel between more than two devices, and
+  the source of pairs (a node creates a pair in no time).
+
+### 25. A quantum device is a `NetDevice` that carries no packets
+
+`QuantumNetDevice` derives from `NetDevice`, so `Node::AddDevice`,
+`NetDeviceContainer`, `Channel::GetDevice` and traces work as for any device.
+Its `Send` returns false, it has no address, and it is not a link of the
+classical network.
+
+- Why: ns-3 does the same for a device that is not a network interface:
+  `NonCommunicatingNetDevice` of the spectrum module (a microwave oven, a
+  wave-form generator) implements the interface with stubs.
+- `QuantumChannelHelper::Install(a, b)` creates the channel and the two
+  devices, as `PointToPointHelper` does.
+- Rejected: a quantum device that is no `NetDevice`. The node could then not
+  list it, and helpers and traces would need their own containers.
+
+### 26. The object that causes the noise holds the model
+
+A `QuantumNode` holds its memory noise model and its gate noise models
+(attributes `MemoryErrorModel`, `GateErrorModel`); a `QuantumChannel` holds
+its `ErrorModel`. `QuantumPhyEntity` holds only the three defaults.
+
+- Why: in ns-3 the device holds its `ReceiveErrorModel` and the channel its
+  loss model. Before, the entity kept maps from owner and channel to model.
+
+### 27. Memory noise is applied when a qubit is used or read
+
+A qubit gets the memory noise for the time it has waited when it is next
+used: by a gate, by a measurement, when it is sent, or when a script reads its
+state (`PeekDensityMatrix`, `CalculateFidelity`).
+
+- Before: `Measure` applied memory noise to every qubit of the network, so
+  one measurement cost time in proportion to the size of the network, and a
+  qubit that was never measured near, or read at the end, missed noise.
+- Why this is correct: memory noise acts on single qubits, and noise on one
+  qubit commutes with any operation on other qubits. Applying it late gives
+  the same state as applying it at every step.
+- Why noise at reading: a result should be the state at the time it is read.
+  A pair that waited for a second has dephased for a second, whether or not a
+  gate touched it in between.
+- Consequence: results that are read some time after the last gate are lower
+  than before. `entanglement-swap-adapted-example` with 8 nodes now prints
+  what the closed formula gives for its timing.
+- Rejected: updating all qubits at every event (the cost again grows with the
+  network), and a separate "flush" call that scripts would have to remember.
+
+### 28. Applications name their peer and act when qubits arrive
+
+An application has the attribute `PeerOwner`, the owner name of the node it
+works with. It asks the Bell pair service for a pair with that node, and the
+node finds the device that leads there (`QuantumNode::GetDeviceTo`). A step
+that needs a qubit from elsewhere is scheduled with
+`QuantumApplication::ScheduleWhenOwned(owner, qubits, ...)` and runs when the
+owner holds the qubits.
+
+- Why: an ns-3 application names a peer, not a channel; the layers below find
+  the way. Before, every application had a `QuantumChannel` attribute and
+  read both owner names from it.
+- Why wait for arrival: a classical message can overtake the qubit it is
+  about. Before, `DistillationNestedAdaptedApplication` waited a fixed
+  `EprInterval` and aborted when that was too short. The attribute is gone;
+  the channel sets the pace.
+- Helpers take owner names: `TeleportationSourceHelper(qphyent, "Alice",
+  "Bob")`.
+
+## Names
+
+### 29. Constants live in the class or struct they belong to
+
+`QuantumGate::CNOT`, `QuantumMatrix::PAULI_X`, `QuantumState::BELL`,
+`QuantumService::TELEPORTATION`, `QuantumPhyEntity::SIMULATOR_OWNER`.
+
+- Why: ns-3 uses no project prefix inside its namespace and puts a constant
+  into the class that uses it. Before, the constants were `QNS_GATE_PREFIX +
+  "CNOT"`-style globals, and the owner that may touch every qubit was named
+  "God". "Simulator" says what it is: the simulator itself, not a party of
+  the protocol.
+
+### 30. Example programs are named after the classes they show
+
+`teleportation-chain-example`, `entanglement-swap-adapted-example`,
+`distillation-nested-adapted-example`, and so on: no abbreviations, as for the
+classes (decision 23).
+
+### 31. NetSquid files are not redistributed
+
+`examples/netsquid-examples` keeps the two scripts written for the paper. The
+two files that were modified copies of NetSquid's own examples are removed;
+its `README.md` says where to get them.
+
+- Why: they are under the NetSquid end user licence, which a GPL repository
+  cannot pass on. They are still in the history of the repository; rewriting
+  the history is a separate decision.
 
 ## Open questions
 
-- `examples/netsquid-examples/` holds modified NetSquid files under the
-  NetSquid licence, in a GPL repository.
+- The module is skipped when ExaTN is missing, although the stabilizer
+  backend does not need it. Building without ExaTN, with the stabilizer
+  backend only, would spare new users the hardest step of the installation.
 - The nested distillation does not twirl, so its second level lowers the
   fidelity (0.9, then 0.926, then 0.872).
-- Whether to keep the two helpers of decision 11.
+- A quantum channel never loses a qubit. Loss needs a decision on what the
+  protocols do when a qubit does not arrive.
+- The Doxygen comments have not been run through Doxygen.

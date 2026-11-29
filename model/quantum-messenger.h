@@ -11,31 +11,26 @@
 #include "ns3/callback.h"
 #include "ns3/ptr.h"
 
-#include <string>
-#include <vector>
-
 namespace ns3
 {
 
 class Node;
+class Packet;
 class Socket;
 
 /**
  * @ingroup quantum
- * Exchanges short text messages over UDP, on IPv4 or IPv6.
+ * Exchanges packets over UDP, on IPv4 or IPv6.
  *
- * The quantum protocols use a messenger for their classical messages. A
- * message is a string without null characters. It travels as the
- * null-terminated payload of one UDP packet.
+ * The quantum protocols use a messenger for their classical messages. It
+ * owns two sockets: one sends and receives the replies, and one receives what
+ * is sent to the address that Listen() was given.
  */
 class QuantumMessenger
 {
   public:
-    /// Called for each received message, with the socket address of its sender.
-    using Handler = Callback<void, const std::string&, const Address&>;
-
-    /// Character that separates the fields of a message.
-    static constexpr char DELIMITER{'.'};
+    /// Called for each received packet, with the socket address of its sender.
+    using Handler = Callback<void, Ptr<Packet>, const Address&>;
 
     QuantumMessenger();
     ~QuantumMessenger();
@@ -47,8 +42,8 @@ class QuantumMessenger
     /**
      * Attach the messenger to a node.
      *
-     * @param node The node whose network stack carries the messages.
-     * @param handler Called for each received message.
+     * @param node The node whose network stack carries the packets.
+     * @param handler Called for each received packet.
      */
     void Open(Ptr<Node> node, Handler handler);
 
@@ -60,42 +55,24 @@ class QuantumMessenger
     bool IsOpen() const;
 
     /**
-     * Receive the messages sent to a socket address of the node.
+     * Receive the packets sent to a socket address of the node.
      *
      * @param local The socket address: an IP address of the node and a UDP port.
      */
     void Listen(const Address& local);
 
     /**
-     * Send a message. A reply to it is passed to the handler.
+     * Send a packet. A reply to it is passed to the handler.
      *
-     * @param message The message; it may not contain a null character.
+     * @param packet The packet.
      * @param to Socket address of the receiver.
-     * @param minSize Minimum payload size in bytes; a shorter message is
-     *                padded with zeros.
      */
-    void SendTo(const std::string& message, const Address& to, uint32_t minSize = 0);
+    void SendTo(Ptr<Packet> packet, const Address& to);
 
     /**
      * Close the sockets and detach from the node.
      */
     void Close();
-
-    /**
-     * Encode fields as one message.
-     *
-     * @param fields The fields, none of which may contain #DELIMITER.
-     * @return The message.
-     */
-    static std::string Join(const std::vector<std::string>& fields);
-
-    /**
-     * Decode a message into its fields.
-     *
-     * @param message The message.
-     * @return The fields.
-     */
-    static std::vector<std::string> Split(const std::string& message);
 
   private:
     /**
@@ -106,9 +83,9 @@ class QuantumMessenger
     void HandleRead(Ptr<Socket> socket);
 
     Ptr<Node> m_node;         //!< The node the messenger is attached to
-    Handler m_handler;        //!< Called for each received message
-    Ptr<Socket> m_sendSocket; //!< Sends messages and receives the replies
-    Ptr<Socket> m_recvSocket; //!< Receives the messages sent to the listening port
+    Handler m_handler;        //!< Called for each received packet
+    Ptr<Socket> m_sendSocket; //!< Sends packets and receives the replies
+    Ptr<Socket> m_recvSocket; //!< Receives the packets sent to the listening address
 };
 
 } // namespace ns3

@@ -70,7 +70,7 @@ export OMP_NUM_THREADS=1
 export CUDA_VISIBLE_DEVICES=0        # the GPU to use
 export TALSH_GPU_BUFFER_MB=2048      # memory to reserve on it
 export TALSH_GFLOP_THRESH_GPU=0      # send every contraction to the GPU
-./ns3 run "distill-nested-adapt-example --nPairs=128"
+./ns3 run "distillation-nested-adapted-example --nPairs=128"
 ```
 
 | Variable | Meaning | Without it |
@@ -103,15 +103,15 @@ contraction sent to the GPU. The results are identical in every case.
 
 | Run | CPU | GPU | Contractions on the GPU |
 | --- | --- | --- | --- |
-| Test suite | 0.2 s | 2.2 s | 2978 |
-| `ent-swap-adapt-example --nNodes=64` | 0.5 s | 3.0 s | 2271 |
-| `telep-lin-adapt-example --nNodes=64` | 0.6 s | 3.3 s | 3543 |
-| `ent-swap-adapt-local-example --nNodes=1024` | 3.2 s | 6.8 s | 24094 |
-| `distill-nested-adapt-example --nPairs=128` | 0.9 s | 4.1 s | 9351 |
-| `distill-nested-adapt-example --nPairs=512` | 4.1 s | 8.9 s | 36931 |
-| `ent-swap-example --nNodes=16` | 1.6 s | 6.4 s | 28107 |
+| Test suite | 0.4 s | 2.2 s | 6375 |
+| `entanglement-swap-adapted-example --nNodes=64` | 0.2 s | 1.7 s | 2027 |
+| `teleportation-chain-adapted-example --nNodes=64` | 0.3 s | 1.9 s | 3545 |
+| `entanglement-swap-adapted-local-example --nNodes=1024` | 2.3 s | 4.1 s | 41878 |
+| `distillation-nested-adapted-example --nPairs=128` | 0.4 s | 2.1 s | 9073 |
+| `distillation-nested-adapted-example --nPairs=512` | 2.4 s | 4.6 s | 36227 |
+| `entanglement-swap-example --nNodes=16` | 0.3 s | 2.1 s | 10812 |
 
-The GPU is slower here for two reasons. Starting CUDA takes about 2 s. And a
+The GPU is slower here for two reasons. Starting CUDA takes about 1.5 s. And a
 contraction of these networks is a few thousand multiplications, which costs
 less to compute on the CPU than to hand to a GPU.
 

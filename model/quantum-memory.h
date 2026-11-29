@@ -10,6 +10,7 @@
 #include "ns3/object.h"
 
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace ns3
@@ -86,7 +87,8 @@ class QuantumMemory : public Object
     bool HasQubit(const std::string& qubit) const;
 
   private:
-    std::vector<std::string> m_qubits; //!< Names of the qubits, in order
+    std::vector<std::string> m_qubits;       //!< Names of the qubits, in order
+    std::unordered_set<std::string> m_index; //!< The same names, for fast lookup
 };
 
 } // namespace ns3

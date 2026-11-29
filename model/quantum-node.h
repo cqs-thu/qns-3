@@ -21,6 +21,7 @@ namespace ns3
 class Node;
 class QuantumErrorModel;
 class QuantumMemory;
+class QuantumNetDevice;
 class QuantumPhyEntity;
 
 /**
@@ -148,19 +149,54 @@ class QuantumNode : public Object
     bool HasQubit(const std::string& qubit) const;
 
     /**
-     * Set the memory noise of the qubits that the node generates from now on.
+     * Get the memory noise of the node.
      *
-     * @param coherenceTime Coherence time of the memory; see TimeModel.
+     * @return The error model of the qubits in the memory of this node, or
+     *         null if the node uses the default of QuantumPhyEntity.
      */
-    void SetTimeModel(Time coherenceTime);
+    Ptr<QuantumErrorModel> GetMemoryErrorModel() const;
 
     /**
-     * Set the noise of a gate applied by the node.
+     * Get the noise of a gate applied by the node.
      *
      * @param gate Name of the gate.
-     * @param coherenceTime Coherence time of the gate; see DephaseModel.
+     * @return The error model set for this gate, else the one set for all
+     *         gates of the node, else null: the default of QuantumPhyEntity.
      */
-    void SetDephaseModel(const std::string& gate, Time coherenceTime);
+    Ptr<QuantumErrorModel> GetGateErrorModel(const std::string& gate) const;
+
+    /**
+     * Set the noise of one gate applied by the node.
+     *
+     * @param gate Name of the gate.
+     * @param model The error model.
+     */
+    void SetGateErrorModel(const std::string& gate, Ptr<QuantumErrorModel> model);
+
+    /**
+     * Give the memory of the node a TimeDephasingErrorModel. It applies to
+     * the qubits that enter the memory from now on.
+     *
+     * @param coherenceTime Coherence time of the memory.
+     */
+    void SetMemoryDephasing(Time coherenceTime);
+
+    /**
+     * Give one gate of the node a GateDephasingErrorModel.
+     *
+     * @param gate Name of the gate.
+     * @param coherenceTime Coherence time of the gate.
+     */
+    void SetGateDephasing(const std::string& gate, Time coherenceTime);
+
+    /**
+     * Find the quantum device that leads to another node.
+     *
+     * @param owner Owner name of the other node.
+     * @return The device of this node whose channel ends at that node, or
+     *         null if no quantum channel links the two.
+     */
+    Ptr<QuantumNetDevice> GetDeviceTo(const std::string& owner) const;
 
   protected:
     void DoDispose() override;
@@ -177,12 +213,15 @@ class QuantumNode : public Object
     /// First UDP port handed out by GetServicePort(), the start of the dynamic range.
     static constexpr uint16_t FIRST_PORT{49152};
 
-    Ptr<QuantumPhyEntity> m_qphyent;                //!< The quantum physical entity
-    std::string m_owner;                            //!< Owner name
-    Ptr<QuantumMemory> m_memory;                    //!< Qubits the node owns
-    Address m_address;                              //!< Address set by the user, if any
-    uint16_t m_nextPort{FIRST_PORT};                //!< Next UDP port to hand out
-    std::map<std::string, uint16_t> m_servicePorts; //!< UDP port of each service
+    Ptr<QuantumPhyEntity> m_qphyent;                            //!< The quantum physical entity
+    std::string m_owner;                                        //!< Owner name
+    Ptr<QuantumMemory> m_memory;                                //!< Qubits the node owns
+    Address m_address;                                          //!< Address set by the user, if any
+    uint16_t m_nextPort{FIRST_PORT};                            //!< Next UDP port to hand out
+    std::map<std::string, uint16_t> m_servicePorts;             //!< UDP port of each service
+    Ptr<QuantumErrorModel> m_memoryModel;                       //!< Memory noise, if set
+    Ptr<QuantumErrorModel> m_gateModel;                         //!< Noise of every gate, if set
+    std::map<std::string, Ptr<QuantumErrorModel>> m_gateModels; //!< Noise of single gates
 };
 
 } // namespace ns3

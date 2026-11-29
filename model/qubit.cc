@@ -6,6 +6,8 @@
 
 #include "qubit.h"
 
+#include "ns3/string.h"
+
 namespace ns3
 {
 
@@ -15,7 +17,17 @@ TypeId
 Qubit::GetTypeId()
 {
     static TypeId tid =
-        TypeId("ns3::Qubit").SetParent<Object>().SetGroupName("Quantum").AddConstructor<Qubit>();
+        TypeId("ns3::Qubit")
+            .SetParent<Object>()
+            .SetGroupName("Quantum")
+            .AddConstructor<Qubit>()
+            .AddAttribute(
+                "Name",
+                "The name of this qubit. It is set by the constructor and can only be read.",
+                TypeId::ATTR_GET,
+                StringValue(""),
+                MakeStringAccessor(&Qubit::m_name),
+                MakeStringChecker());
     return tid;
 }
 

@@ -7,9 +7,8 @@
 #ifndef DISTRIBUTE_EPR_PROTOCOL_H
 #define DISTRIBUTE_EPR_PROTOCOL_H
 
-#include "quantum-messenger.h"
-
 #include "ns3/object.h"
+#include "ns3/ptr.h"
 #include "ns3/traced-callback.h"
 
 #include <string>
@@ -17,6 +16,9 @@
 
 namespace ns3
 {
+
+class Packet;
+class QuantumNetDevice;
 
 /**
  * @ingroup quantum
@@ -29,10 +31,13 @@ namespace ns3
  *   GetNode()->GetObject<DistributeEprProtocol>()->DistributeEpr("Bob", {"A0", "B0"});
  * @endcode
  *
- * The node creates the pair, keeps the first qubit and sends the second one.
- * The transfer is announced by a classical message. When the message arrives,
- * the instance of the destination gives the qubit to its node, applies the
- * noise of the quantum channel, and fires the EprReceived trace source.
+ * The node creates the pair, keeps the first qubit and sends the second one
+ * through its QuantumNetDevice, over the quantum channel that links it to the
+ * destination. A packet with the names of the two qubits travels with the
+ * qubit. When the qubit arrives, after the delay and under the noise of the
+ * channel, the instance of the destination fires the EprReceived trace
+ * source. The two nodes must be linked by a quantum channel; see
+ * QuantumChannelHelper. No classical network is involved.
  */
 class DistributeEprProtocol : public Object
 {
@@ -42,9 +47,6 @@ class DistributeEprProtocol : public Object
      * @return The object TypeId.
      */
     static TypeId GetTypeId();
-
-    /// UDP port on which every node receives the announcements of Bell pairs.
-    static constexpr uint16_t PORT{4747};
 
     DistributeEprProtocol();
     ~DistributeEprProtocol() override;
@@ -74,19 +76,19 @@ class DistributeEprProtocol : public Object
 
   private:
     /**
-     * Open the messenger on the node, unless it is open already.
+     * Receive the qubits that arrive at the quantum devices of the node.
      */
-    void EnsureOpen();
+    void ListenToDevices();
 
     /**
-     * Take delivery of the qubit that a message announces.
+     * Take delivery of a qubit of a Bell pair.
      *
-     * @param message The announcement: source owner and the two qubit names.
-     * @param from Socket address of the sender.
+     * @param device The device at which the qubit arrived.
+     * @param qubit Name of the qubit.
+     * @param packet The packet that came with it: a QuantumProtocolHeader with
+     *               the two qubit names of the pair.
      */
-    void HandleMessage(const std::string& message, const Address& from);
-
-    QuantumMessenger m_messenger; //!< Carries the announcements
+    void ReceiveQubit(Ptr<QuantumNetDevice> device, const std::string& qubit, Ptr<Packet> packet);
 
     /// Trace fired at the source when a pair has been sent.
     TracedCallback<const std::string&, const std::string&, const std::string&> m_sentTrace;

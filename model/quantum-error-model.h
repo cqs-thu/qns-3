@@ -56,7 +56,7 @@ class QuantumErrorModel : public Object
  * Over a duration t the qubit suffers a Pauli Z error with probability
  * (1 - exp(-t / T)) / 2, where T is the coherence time.
  */
-class TimeModel : public QuantumErrorModel
+class TimeDephasingErrorModel : public QuantumErrorModel
 {
   public:
     /**
@@ -77,9 +77,9 @@ class TimeModel : public QuantumErrorModel
  * Dephasing of a qubit caused by a gate.
  *
  * The gate is modeled as a wait of fixed duration in a memory with the given
- * coherence time; see TimeModel for the error probability.
+ * coherence time; see TimeDephasingErrorModel for the error probability.
  */
-class DephaseModel : public QuantumErrorModel
+class GateDephasingErrorModel : public QuantumErrorModel
 {
   public:
     /**
@@ -108,7 +108,7 @@ class DephaseModel : public QuantumErrorModel
  * otherwise suffers a Pauli X, Y or Z error with equal probabilities. Applied
  * to one half of a Bell pair, the model yields a Werner state of that fidelity.
  */
-class DepolarModel : public QuantumErrorModel
+class DepolarizingErrorModel : public QuantumErrorModel
 {
   public:
     /**
@@ -133,6 +133,31 @@ class DepolarModel : public QuantumErrorModel
 
   private:
     double m_fidelity; //!< Probability that the qubit is left alone
+};
+
+/**
+ * @ingroup quantum
+ * Bit flip of a qubit sent over a quantum channel.
+ *
+ * The qubit suffers a Pauli X error with a probability equal to the error
+ * rate. This is the quantum form of the binary symmetric channel: on a qubit
+ * in the computational basis it does what RateErrorModel does to a bit, which
+ * makes a quantum channel with this model a classical channel for such qubits.
+ */
+class BitFlipErrorModel : public QuantumErrorModel
+{
+  public:
+    /**
+     * Get the type ID.
+     * @return The object TypeId.
+     */
+    static TypeId GetTypeId();
+
+    QuantumOperation GetOperation(Time elapsed) const override;
+    std::string GetDescription() const override;
+
+  private:
+    double m_errorRate; //!< Probability that the qubit is flipped
 };
 
 } // namespace ns3

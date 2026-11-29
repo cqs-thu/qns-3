@@ -7,13 +7,15 @@
 #include "distribute-epr-protocol.h"
 
 #include "quantum-basis.h"
+#include "quantum-net-device.h"
 #include "quantum-node.h"
 #include "quantum-phy-entity.h"
+#include "quantum-protocol-header.h"
 
 #include "ns3/abort.h"
-#include "ns3/address-utils.h"
 #include "ns3/log.h"
 #include "ns3/node.h"
+#include "ns3/packet.h"
 #include "ns3/simulator.h"
 
 namespace ns3
@@ -56,12 +58,7 @@ void
 DistributeEprProtocol::DoInitialize()
 {
     NS_LOG_FUNCTION(this);
-    // A network without a classical side cannot receive qubits, and need not.
-    Ptr<QuantumNode> quantumNode = GetObject<QuantumNode>();
-    if (quantumNode && quantumNode->HasAddress())
-    {
-        EnsureOpen();
-    }
+    ListenToDevices();
     Object::DoInitialize();
 }
 
@@ -69,24 +66,21 @@ void
 DistributeEprProtocol::DoDispose()
 {
     NS_LOG_FUNCTION(this);
-    m_messenger.Close();
     Object::DoDispose();
 }
 
 void
-DistributeEprProtocol::EnsureOpen()
+DistributeEprProtocol::ListenToDevices()
 {
-    if (m_messenger.IsOpen())
+    Ptr<Node> node = GetObject<Node>();
+    for (uint32_t i = 0; node && i < node->GetNDevices(); ++i)
     {
-        return;
+        if (Ptr<QuantumNetDevice> device = DynamicCast<QuantumNetDevice>(node->GetDevice(i)))
+        {
+            device->SetQubitReceiveCallback(
+                MakeCallback(&DistributeEprProtocol::ReceiveQubit, this));
+        }
     }
-    Ptr<QuantumNode> quantumNode = GetObject<QuantumNode>();
-    NS_ABORT_MSG_UNLESS(quantumNode && quantumNode->GetNode(),
-                        "DistributeEprProtocol must be aggregated to a quantum node; "
-                        "see QuantumNetStackHelper");
-    m_messenger.Open(quantumNode->GetNode(),
-                     MakeCallback(&DistributeEprProtocol::HandleMessage, this));
-    m_messenger.Listen(addressUtils::ConvertToSocketAddress(quantumNode->GetAddress(), PORT));
 }
 
 void
@@ -94,40 +88,47 @@ DistributeEprProtocol::DistributeEpr(const std::string& dstOwner,
                                      const std::pair<std::string, std::string>& epr)
 {
     NS_LOG_FUNCTION(this << dstOwner << epr.first << epr.second);
-    EnsureOpen();
     Ptr<QuantumNode> quantumNode = GetObject<QuantumNode>();
-    Ptr<QuantumPhyEntity> qphyent = quantumNode->GetQuantumPhyEntity();
+    NS_ABORT_MSG_UNLESS(quantumNode,
+                        "DistributeEprProtocol must be aggregated to a quantum node; "
+                        "see QuantumNetStackHelper");
     const std::string srcOwner = quantumNode->GetOwner();
+    Ptr<QuantumNetDevice> device = quantumNode->GetDeviceTo(dstOwner);
+    NS_ABORT_MSG_UNLESS(device,
+                        "No quantum channel links " << srcOwner << " and " << dstOwner
+                                                    << "; create one with QuantumChannelHelper");
+    // The receiving end may have been linked after the simulation started.
+    Ptr<DistributeEprProtocol> peer =
+        device->GetPeer()->GetNode()->GetObject<DistributeEprProtocol>();
+    if (peer)
+    {
+        peer->ListenToDevices();
+    }
 
-    qphyent->GenerateQubitsPure(srcOwner, QNS_BELL, {epr.first, epr.second});
-    // The second qubit leaves this node now and reaches the destination
-    // together with the announcement.
-    quantumNode->RemoveQubit(epr.second);
-    // The entity is the directory that maps an owner name to an IP address.
-    m_messenger.SendTo(
-        QuantumMessenger::Join({srcOwner, epr.first, epr.second}),
-        addressUtils::ConvertToSocketAddress(qphyent->GetQuantumNode(dstOwner)->GetAddress(),
-                                             PORT));
-    NS_LOG_INFO("At " << Simulator::Now().As(Time::S) << " " << srcOwner << " sent the qubit "
-                      << epr.second << " to " << dstOwner);
+    quantumNode->GetQuantumPhyEntity()->GenerateQubitsPure(srcOwner,
+                                                           QuantumState::BELL,
+                                                           {epr.first, epr.second});
+    Ptr<Packet> packet = Create<Packet>();
+    packet->AddHeader(QuantumProtocolHeader({}, {epr.first, epr.second}));
+    device->SendQubit(epr.second, packet);
     m_sentTrace(dstOwner, epr.first, epr.second);
 }
 
 void
-DistributeEprProtocol::HandleMessage(const std::string& message, const Address& from)
+DistributeEprProtocol::ReceiveQubit(Ptr<QuantumNetDevice> device,
+                                    const std::string& qubit,
+                                    Ptr<Packet> packet)
 {
-    NS_LOG_FUNCTION(this << message << from);
-    const std::vector<std::string> fields = QuantumMessenger::Split(message);
-    NS_ABORT_MSG_IF(fields.size() != 3, "Malformed EPR announcement \"" << message << "\"");
-    const std::string& srcOwner = fields[0];
-    const std::string& qubit = fields[2];
-
-    Ptr<QuantumNode> quantumNode = GetObject<QuantumNode>();
-    quantumNode->AddQubit(qubit);
-    quantumNode->GetQuantumPhyEntity()->ApplyChannelNoise(srcOwner, quantumNode->GetOwner(), qubit);
-    NS_LOG_INFO("At " << Simulator::Now().As(Time::S) << " " << quantumNode->GetOwner()
-                      << " received the qubit " << qubit << " from " << srcOwner);
-    m_receivedTrace(srcOwner, fields[1], qubit);
+    NS_LOG_FUNCTION(this << device << qubit << packet);
+    QuantumProtocolHeader message;
+    // A qubit that was not sent by this protocol comes without the names.
+    if (packet->GetSize() == 0 || packet->RemoveHeader(message) == 0 ||
+        message.GetNames().size() != 2)
+    {
+        return;
+    }
+    const std::string srcOwner = device->GetPeer()->GetNode()->GetObject<QuantumNode>()->GetOwner();
+    m_receivedTrace(srcOwner, message.GetNames()[0], qubit);
 }
 
 } // namespace ns3

@@ -15,8 +15,8 @@
 /**
  * @file
  * @ingroup quantum
- * Vocabulary shared by the whole quantum module: tensor data, reserved names,
- * and the standard states and gates.
+ * Vocabulary shared by the whole quantum module: tensor data, the built-in
+ * gates, the standard states, and the service names.
  */
 
 namespace ns3
@@ -42,151 +42,147 @@ using QuantumTensorData = std::vector<std::complex<double>>;
  * @ingroup quantum
  * Tolerance below which a real number is treated as zero.
  */
-constexpr double QNS_EPSILON = 1e-6;
+constexpr double QUANTUM_EPSILON = 1e-6;
 
 /**
  * @ingroup quantum
- * Prefix of every name that the module reserves for itself.
- *
- * Do not give qubits, gates or applications names starting with this prefix.
- */
-inline const std::string QNS_PREFIX = "QNS_";
-
-/// Prefix of the names of the built-in gates.
-inline const std::string QNS_GATE_PREFIX = QNS_PREFIX + "GATE_";
-/// Prefix of the names of the ancilla qubits allocated by QuantumPhyEntity.
-inline const std::string QNS_ANCILLA_PREFIX = QNS_PREFIX + "ANCILLA";
-
-/**
- * @ingroup quantum
- * Name of the pseudo owner that may operate on every qubit, without gate noise.
- *
- * The control-flow-adapted applications use it for the operations that stand
- * in for classical communication and therefore have no physical counterpart.
- */
-inline const std::string QNS_GOD_OWNER = "God";
-
-/// @name Names of the built-in gates
-/// @{
-inline const std::string QNS_GATE_I = QNS_GATE_PREFIX + "I";       //!< Identity
-inline const std::string QNS_GATE_PX = QNS_GATE_PREFIX + "PX";     //!< Pauli X
-inline const std::string QNS_GATE_PY = QNS_GATE_PREFIX + "PY";     //!< Pauli Y
-inline const std::string QNS_GATE_PZ = QNS_GATE_PREFIX + "PZ";     //!< Pauli Z
-inline const std::string QNS_GATE_H = QNS_GATE_PREFIX + "H";       //!< Hadamard
-inline const std::string QNS_GATE_CNOT = QNS_GATE_PREFIX + "CNOT"; //!< Controlled NOT
-inline const std::string QNS_GATE_CZ = QNS_GATE_PREFIX + "CZ";     //!< Controlled Z
-inline const std::string QNS_GATE_SWAP = QNS_GATE_PREFIX + "SWAP"; //!< Swap
-inline const std::string QNS_GATE_TOFF = QNS_GATE_PREFIX + "TOFF"; //!< Toffoli
-inline const std::string QNS_GATE_QOR = QNS_GATE_PREFIX + "QOR";   //!< Quantum OR
-/// @}
-
-/// @name Names of the protocols, used to register and to address their applications
-/// @{
-inline const std::string QNS_APP_TELEP = QNS_PREFIX + "telep";       //!< Teleportation
-inline const std::string QNS_APP_ENT_SWAP = QNS_PREFIX + "ent_swap"; //!< Entanglement swapping
-inline const std::string QNS_APP_DISTILL = QNS_PREFIX + "distill";   //!< Distillation
-inline const std::string QNS_APP_DISTILL_NESTED =
-    QNS_PREFIX + "distill_nested"; //!< Nested distillation
-/// @}
-
-/// @name Standard states
-/// @{
-
-/// State vector of |0>.
-inline const QuantumTensorData QNS_KET_0{{1.0, 0.0}, {0.0, 0.0}};
-/// State vector of |1>.
-inline const QuantumTensorData QNS_KET_1{{0.0, 0.0}, {1.0, 0.0}};
-/// State vector of the Bell state (|00> + |11>) / sqrt(2).
-inline const QuantumTensorData QNS_BELL{
-    {M_SQRT1_2, 0.0},
-    {0.0, 0.0},
-    {0.0, 0.0},
-    {M_SQRT1_2, 0.0},
-};
-
-/// @}
-
-/**
- * @name Standard gates
+ * Names of the built-in gates, for QuantumPhyEntity::ApplyGate().
  *
  * A two-qubit gate that distinguishes its qubits (CNOT) takes them in the order
- * {target, control}. The Toffoli and QOR gates take {target, control, control}.
+ * {target, control}. The Toffoli and OR gates take {target, control, control}.
  */
-/// @{
-
-/// Identity.
-inline const QuantumTensorData QNS_PAULI_I{{1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}};
-/// Pauli X.
-inline const QuantumTensorData QNS_PAULI_X{{0.0, 0.0}, {1.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}};
-/// Pauli Y.
-inline const QuantumTensorData QNS_PAULI_Y{{0.0, 0.0}, {0.0, -1.0}, {0.0, 1.0}, {0.0, 0.0}};
-/// Pauli Z.
-inline const QuantumTensorData QNS_PAULI_Z{{1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {-1.0, 0.0}};
-/// Projector |0><0|.
-inline const QuantumTensorData QNS_PROJECTOR_0{{1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}};
-/// Projector |1><1|.
-inline const QuantumTensorData QNS_PROJECTOR_1{{0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}};
-/// Hadamard.
-inline const QuantumTensorData QNS_HADAMARD{
-    {M_SQRT1_2, 0.0},
-    {M_SQRT1_2, 0.0},
-    {M_SQRT1_2, 0.0},
-    {-M_SQRT1_2, 0.0},
+struct QuantumGate
+{
+    static inline const std::string IDENTITY{"IDENTITY"}; //!< Identity
+    static inline const std::string PAULI_X{"PAULI_X"};   //!< Pauli X
+    static inline const std::string PAULI_Y{"PAULI_Y"};   //!< Pauli Y
+    static inline const std::string PAULI_Z{"PAULI_Z"};   //!< Pauli Z
+    static inline const std::string HADAMARD{"HADAMARD"}; //!< Hadamard
+    static inline const std::string CNOT{"CNOT"};         //!< Controlled NOT
+    static inline const std::string CZ{"CZ"};             //!< Controlled Z
+    static inline const std::string SWAP{"SWAP"};         //!< Swap
+    static inline const std::string TOFFOLI{"TOFFOLI"};   //!< Toffoli
+    static inline const std::string OR{"OR"};             //!< Quantum OR
 };
 
-// clang-format off
+/**
+ * @ingroup quantum
+ * Matrices of the built-in gates and of the projectors, row by row.
+ * QuantumMatrix::N is the matrix of the gate QuantumGate::N.
+ */
+struct QuantumMatrix
+{
+    /// Identity.
+    static inline const QuantumTensorData IDENTITY{{1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}};
+    /// Pauli X.
+    static inline const QuantumTensorData PAULI_X{{0.0, 0.0}, {1.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}};
+    /// Pauli Y.
+    static inline const QuantumTensorData PAULI_Y{{0.0, 0.0}, {0.0, -1.0}, {0.0, 1.0}, {0.0, 0.0}};
+    /// Pauli Z.
+    static inline const QuantumTensorData PAULI_Z{{1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {-1.0, 0.0}};
+    /// Projector |0><0|.
+    static inline const QuantumTensorData PROJECTOR_0{{1.0, 0.0},
+                                                      {0.0, 0.0},
+                                                      {0.0, 0.0},
+                                                      {0.0, 0.0}};
+    /// Projector |1><1|.
+    static inline const QuantumTensorData PROJECTOR_1{{0.0, 0.0},
+                                                      {0.0, 0.0},
+                                                      {0.0, 0.0},
+                                                      {1.0, 0.0}};
+    /// Hadamard.
+    static inline const QuantumTensorData HADAMARD{
+        {M_SQRT1_2, 0.0},
+        {M_SQRT1_2, 0.0},
+        {M_SQRT1_2, 0.0},
+        {-M_SQRT1_2, 0.0},
+    };
 
-/// Controlled NOT.
-inline const QuantumTensorData QNS_CNOT{
-    {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0},
-    {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0},
+    // clang-format off
+
+    /// Controlled NOT.
+    static inline const QuantumTensorData CNOT{
+        {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0},
+    };
+
+    /// Controlled Z.
+    static inline const QuantumTensorData CZ{
+        {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {-1.0, 0.0},
+    };
+
+    /// Swap.
+    static inline const QuantumTensorData SWAP{
+        {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0},
+    };
+
+    /// Toffoli: flips the target when both controls are 1.
+    static inline const QuantumTensorData TOFFOLI{
+        {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0},
+    };
+
+    /// Quantum OR: flips the target when at least one control is 1.
+    static inline const QuantumTensorData OR{
+        {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0},
+    };
+
+    // clang-format on
 };
 
-/// Controlled Z.
-inline const QuantumTensorData QNS_CZ{
-    {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {-1.0, 0.0},
+/**
+ * @ingroup quantum
+ * State vectors of standard states.
+ */
+struct QuantumState
+{
+    /// State vector of |0>.
+    static inline const QuantumTensorData KET_0{{1.0, 0.0}, {0.0, 0.0}};
+    /// State vector of |1>.
+    static inline const QuantumTensorData KET_1{{0.0, 0.0}, {1.0, 0.0}};
+    /// State vector of the Bell state (|00> + |11>) / sqrt(2).
+    static inline const QuantumTensorData BELL{
+        {M_SQRT1_2, 0.0},
+        {0.0, 0.0},
+        {0.0, 0.0},
+        {M_SQRT1_2, 0.0},
+    };
 };
 
-/// Swap.
-inline const QuantumTensorData QNS_SWAP{
-    {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0},
+/**
+ * @ingroup quantum
+ * Names of the services on which the applications of a protocol exchange messages.
+ */
+struct QuantumService
+{
+    static inline const std::string TELEPORTATION{"teleportation"}; //!< Teleportation
+    static inline const std::string ENTANGLEMENT_SWAP{
+        "entanglement-swap"};                                     //!< Entanglement swapping
+    static inline const std::string DISTILLATION{"distillation"}; //!< Distillation
+    static inline const std::string DISTILLATION_NESTED{
+        "distillation-nested"}; //!< Nested distillation
 };
-
-/// Toffoli: flips the target when both controls are 1.
-inline const QuantumTensorData QNS_TOFFOLI{
-    {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0},
-    {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0},
-};
-
-/// Quantum OR: flips the target when at least one control is 1.
-inline const QuantumTensorData QNS_QOR{
-    {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
-    {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0},
-    {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {0.0, 0.0},
-};
-
-// clang-format on
-
-/// @}
 
 /**
  * @ingroup quantum
@@ -201,7 +197,7 @@ const QuantumTensorData* FindBuiltinGate(const std::string& name);
  * @ingroup quantum
  * Build the density matrix of a Werner state.
  *
- * @param fidelity Fidelity of the state with respect to the Bell state #QNS_BELL.
+ * @param fidelity Fidelity of the state with respect to the Bell state QuantumState::BELL.
  * @return The 4 x 4 density matrix
  *         fidelity |Bell><Bell| + (1 - fidelity) / 3 (I - |Bell><Bell|).
  */

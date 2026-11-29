@@ -12,6 +12,7 @@
 #include "ns3/ptr.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ns3
@@ -41,6 +42,19 @@ class QuantumNetStackHelper
     void SetPhyAttribute(const std::string& name, const AttributeValue& value);
 
     /**
+     * Choose the backend that stores the quantum state, and its attributes.
+     * Without this call the QuantumPhyEntity creates the backend named by its
+     * BackendType attribute.
+     *
+     * @tparam Ts \deduced Argument types.
+     * @param type TypeId name of the backend, for example
+     *             "ns3::StabilizerBackend".
+     * @param [in] args Name and AttributeValue pairs to set.
+     */
+    template <typename... Ts>
+    void SetBackend(const std::string& type, Ts&&... args);
+
+    /**
      * Make the nodes a quantum network.
      *
      * Every node gets a QuantumNode, which holds its owner name and its quantum
@@ -53,9 +67,29 @@ class QuantumNetStackHelper
     Ptr<QuantumPhyEntity> Install(const NodeContainer& nodes,
                                   const std::vector<std::string>& owners) const;
 
+    /**
+     * Assign fixed random variable stream numbers to the random variables
+     * of the quantum stack of the nodes: those that pick measurement outcomes
+     * and, on a backend that samples, those that pick the samples.
+     *
+     * @param c The nodes.
+     * @param stream First stream index to use.
+     * @return The number of stream indices assigned.
+     */
+    int64_t AssignStreams(NodeContainer c, int64_t stream);
+
   private:
-    ObjectFactory m_phyFactory; //!< Creates the quantum physical entity
+    ObjectFactory m_phyFactory;     //!< Creates the quantum physical entity
+    ObjectFactory m_backendFactory; //!< Creates the backend, if SetBackend() was called
 };
+
+template <typename... Ts>
+void
+QuantumNetStackHelper::SetBackend(const std::string& type, Ts&&... args)
+{
+    m_backendFactory.SetTypeId(type);
+    m_backendFactory.Set(std::forward<Ts>(args)...);
+}
 
 } // namespace ns3
 

@@ -1,48 +1,48 @@
 build_lib_example(
-  NAME telep-lin-example
-  SOURCE_FILES telep-lin-example.cc
+  NAME teleportation-chain-example
+  SOURCE_FILES teleportation-chain-example.cc
   LIBRARIES_TO_LINK ${libquantum}
                     ${libcsma}
 )
 
 build_lib_example(
-  NAME telep-lin-adapt-example
-  SOURCE_FILES telep-lin-adapt-example.cc
+  NAME teleportation-chain-adapted-example
+  SOURCE_FILES teleportation-chain-adapted-example.cc
   LIBRARIES_TO_LINK ${libquantum}
                     ${libcsma}
 )
 
 build_lib_example(
-  NAME ent-swap-example
-  SOURCE_FILES ent-swap-example.cc
+  NAME entanglement-swap-example
+  SOURCE_FILES entanglement-swap-example.cc
   LIBRARIES_TO_LINK ${libquantum}
                     ${libcsma}
 )
 
 build_lib_example(
-  NAME ent-swap-adapt-example
-  SOURCE_FILES ent-swap-adapt-example.cc
+  NAME entanglement-swap-adapted-example
+  SOURCE_FILES entanglement-swap-adapted-example.cc
   LIBRARIES_TO_LINK ${libquantum}
                     ${libcsma}
 )
 
 build_lib_example(
-  NAME ent-swap-adapt-local-example
-  SOURCE_FILES ent-swap-adapt-local-example.cc
+  NAME entanglement-swap-adapted-local-example
+  SOURCE_FILES entanglement-swap-adapted-local-example.cc
   LIBRARIES_TO_LINK ${libquantum}
                     ${libcsma}
 )
 
 build_lib_example(
-  NAME distill-nested-example
-  SOURCE_FILES distill-nested-example.cc
+  NAME distillation-nested-example
+  SOURCE_FILES distillation-nested-example.cc
   LIBRARIES_TO_LINK ${libquantum}
                     ${libcsma}
 )
 
 build_lib_example(
-  NAME distill-nested-adapt-example
-  SOURCE_FILES distill-nested-adapt-example.cc
+  NAME distillation-nested-adapted-example
+  SOURCE_FILES distillation-nested-adapted-example.cc
   LIBRARIES_TO_LINK ${libquantum}
                     ${libcsma}
 )

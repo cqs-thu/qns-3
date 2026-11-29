@@ -13,13 +13,35 @@ be updated; this section says how.
 
 These changes alter simulation results.
 
+- **Qubits travel over quantum channels.** A `QuantumChannel` is now an ns-3
+  `Channel` between two `QuantumNetDevice` objects, with a `Delay` and an
+  `ErrorModel`. A qubit that is sent arrives after the delay, and on the way
+  it belongs to nobody. Before, a channel was a pair of owner names, and a
+  Bell pair "arrived" when a message on the classical network said so. A
+  script must now link the nodes with `QuantumChannelHelper` before a Bell
+  pair can be sent; see "Changes to the API". The timing of every protocol
+  changes with this, and so do the results that depend on memory noise.
+- **Memory noise is applied when a qubit is used or read.** `Measure` used to
+  apply memory noise to every qubit of the network. Now a qubit gets the noise
+  for the time it has waited when it is next used by a gate or a measurement,
+  when it is sent, and when its state is read with `PeekDensityMatrix` or
+  `CalculateFidelity`. The state is the same as before wherever the old code
+  applied the noise at all; a measurement no longer costs time in proportion
+  to the size of the network; and a result is now the state at the time it is
+  read. A pair whose qubits waited after the last gate therefore shows a
+  lower fidelity than before.
+- **Applications wait for their qubits.** A step that needs a qubit from
+  another node runs when the node holds it, so a classical message may
+  overtake the qubit it is about. `DistillationNestedAdaptedApplication` no
+  longer has the attribute `EprInterval`: it distributes a pair and goes on
+  when the pair has arrived.
 - **Memory noise before controlled corrections.** `ApplyControlledOperation`
   now applies memory noise to its qubits before the gate, like `ApplyGate`
   does. Before, the time a target qubit had waited for the classical message
-  was dropped, so `TelepLinAdaptApp` and `TelepAdaptApp` reported a higher
-  fidelity than the sampled `TelepSrcApp`/`TelepDstApp` under memory noise.
+  was dropped, so `TeleportationChainAdaptedApplication` and `TeleportationAdaptedApplication` reported a higher
+  fidelity than the sampled `TeleportationSourceApplication`/`TeleportationDestinationApplication` under memory noise.
   The exact and the sampled protocols now agree; a test checks this.
-- **Exact distillation no longer samples.** `DistillNestedAdaptApp` used to
+- **Exact distillation no longer samples.** `DistillationNestedAdaptedApplication` used to
   measure its flag qubit with a random outcome and report the fidelity of
   whichever branch came up. The script now conditions on success with
   `QuantumPhyEntity::PostSelect`, which returns the exact success probability
@@ -31,17 +53,15 @@ These changes alter simulation results.
 - **Random numbers come from ns-3.** Measurement outcomes used the C function
   `rand()` without a seed. They now use an ns-3 random variable stream, so
   `RngSeedManager` and `--RngRun` apply; see `QuantumPhyEntity::AssignStreams`.
-- **Exact distillation leaves more time for the Bell pairs.** The time that
-  `DistillNestedAdaptApp` allots to the distribution of one pair is now the
-  attribute `EprInterval`, default 10 ms. It was fixed at 5 ms, which is less
-  than the random delay of up to 10 ms that neighbor discovery (IPv6) or ARP
-  (IPv4) adds to the first message. Whether the example ran or aborted
-  therefore depended on the random stream. The application now also checks
-  that the pairs have arrived and says what to change if they have not.
+- **Exact distillation no longer depends on the random stream.** The time
+  that `DistillationNestedAdaptApp` allotted to the distribution of one pair
+  was fixed at 5 ms, which is less than the random delay of up to 10 ms that
+  neighbor discovery (IPv6) or ARP (IPv4) adds to the first message. Whether
+  the example ran or aborted therefore depended on the random stream.
 - **Gate noise of controlled corrections uses the right gate.** The adapted
   teleportation applications looked up the noise of gates named `QNS_GATE_X`
-  and `QNS_GATE_Z`, which do not exist, and therefore ignored a
-  `SetDephaseModel` on `QNS_GATE_PX` or `QNS_GATE_PZ`.
+  and `QNS_GATE_Z`, which do not exist, and therefore ignored the gate noise
+  set for the Pauli X and Z gates.
 
 ### Bugs fixed
 
@@ -70,7 +90,8 @@ These changes alter simulation results.
 - `QuantumPhyEntity` and `QuantumNode` referred to each other and were never
   released.
 - The owner `"God"` crashed unless a node with that name was created. It is
-  now always available, as `QNS_GOD_OWNER`, and needs no node.
+  now always available, as `QuantumPhyEntity::SIMULATOR_OWNER`, and needs no
+  node.
 - Applications read received packets into variable-length arrays and printed
   buffers that were not null-terminated.
 - A TAL-SH macro broke ns-3 headers included after the ExaTN headers.
@@ -95,19 +116,21 @@ Setting up a network:
 | `QuantumNetStackHelper::Install(nodes)` installs a pair of EPR applications for every ordered pair of nodes | `Install(nodes, owners)` gives every node one `DistributeEprProtocol`; any node can then send a pair to any other |
 | `QuantumNode::AllocPort()`, `GetNextPort()` | Removed. `QuantumNode::GetServicePort(name)` gives a service one fixed port |
 | The helpers guessed the port of the peer (`GetNextPort()`) | The helper sets `Remote` and `Local`, socket addresses as in `SourceApplication` and `SinkApplication` of ns-3, when it installs the application. The nodes need their IP addresses before `Install()` |
-| Bell pair applications on ports from the counter | `DistributeEprProtocol` listens on the fixed port `DistributeEprProtocol::PORT`, as ns-3 routing protocols do |
+| Bell pair applications on ports from the counter | `DistributeEprProtocol` sends the qubit through the quantum device of the node and uses no port |
+| `CreateObject<QuantumChannel>(srcOwner, dstOwner)`, a pair of owner names | `QuantumChannelHelper::Install(a, b)` creates a `QuantumChannel`, which is an ns-3 `Channel`, and a `QuantumNetDevice` on each of the two nodes. `SetChannelAttribute` sets `Delay` and `ErrorModel` |
 
 Noise:
 
 | Before | Now |
 | --- | --- |
-| `node->SetTimeModel(double)`, `SetDephaseModel(gate, double)` | Take a `Time`, the coherence time: `SetTimeModel(Seconds(20))` |
-| `channel->SetDepolarModel(fidelity, qphyent)` | `qphyent->SetDepolarModel(channel, fidelity)` |
+| `node->SetTimeModel(double)`, `SetDephaseModel(gate, double)` | Take a `Time`, the coherence time: `node->SetMemoryDephasing(Seconds(20))`, `node->SetGateDephasing(gate, time)`. The node holds the models: attributes `MemoryErrorModel` and `GateErrorModel` of `QuantumNode` |
+| `channel->SetDepolarModel(fidelity, qphyent)` | The channel holds its model, the attribute `ErrorModel`: `channel->SetErrorModel(model)`, or `QuantumChannelHelper::SetChannelAttribute("ErrorModel", ...)` before `Install` |
+| (none) | `BitFlipErrorModel`, attribute `ErrorRate`: the binary symmetric channel |
 | `TimeModel(rate)`, `DephaseModel(rate)`, `DepolarModel(fidelity)` | Attributes `CoherenceTime`, `GateDuration`, `Fidelity` |
 | `QuantumErrorModel::ApplyErrorModel(qphyent, qubits, moment)` | `QuantumErrorModel::GetOperation(elapsed)` returns the noise; `QuantumPhyEntity` applies it |
-| Three overloads of `QuantumPhyEntity::ApplyErrorModel` | `ApplyChannelNoise(srcOwner, dstOwner, qubit)`; memory and gate noise are applied automatically |
-| `default_time_model`, `default_dephase_model`, `default_depolar_model` | Attributes `DefaultTimeModel`, `DefaultDephaseModel`, `DefaultDepolarModel` of `QuantumPhyEntity` |
-| Macro `GATE_DURATION` | Attribute `GateDuration` of `DephaseModel` |
+| Three overloads of `QuantumPhyEntity::ApplyErrorModel` | Removed; memory, gate and channel noise are applied automatically |
+| `default_time_model`, `default_dephase_model`, `default_depolar_model` | Attributes `DefaultMemoryErrorModel`, `DefaultGateErrorModel`, `DefaultChannelErrorModel` of `QuantumPhyEntity` |
+| Macro `GATE_DURATION` | Attribute `GateDuration` of `GateDephasingErrorModel` |
 
 Operations on qubits:
 
@@ -116,7 +139,7 @@ Operations on qubits:
 | `PeekDM(owner, qubits, dm)` | `PeekDensityMatrix(owner, qubits)` returns the matrix |
 | `CalculateFidelity(epr, fidel)` | `CalculateFidelity(epr)` returns the fidelity |
 | `Measure(owner, {qubit})` returns a `std::pair` | `Measure(owner, qubit)` returns a `QuantumMeasurement` |
-| `GenerateEPR(channel, epr)` | Removed; use `DistributeEprProtocol::DistributeEpr`, or `GenerateQubitsPure(owner, QNS_BELL, qubits)` for a local pair |
+| `GenerateEPR(channel, epr)` | Removed; use `DistributeEprProtocol::DistributeEpr`, or `GenerateQubitsPure(owner, QuantumState::BELL, qubits)` for a local pair |
 | Functions return `bool`, always `true` | Functions return nothing and abort with a message on misuse |
 | (none) | `PostSelect(owner, qubit, outcome)` |
 | Free function `AllocAncillaQubit()` | `QuantumPhyEntity::AllocAncillaQubit()` |
@@ -127,15 +150,15 @@ Constants and helper functions (`quantum-basis.h`):
 
 | Before | Now |
 | --- | --- |
-| `q_ket_0`, `q_ket_1`, `q_bell` | `QNS_KET_0`, `QNS_KET_1`, `QNS_BELL` |
-| `pauli_I`, `pauli_X`, `pauli_Y`, `pauli_Z`, `hadamard`, `cnot`, `cz`, `swap`, `toffoli`, `qor` | `QNS_PAULI_I`, ..., `QNS_HADAMARD`, `QNS_CNOT`, `QNS_CZ`, `QNS_SWAP`, `QNS_TOFFOLI`, `QNS_QOR` |
-| `QNS_GATE_PREFIX + "CNOT"` | Still works; `QNS_GATE_CNOT` and the like are preferred |
-| `"God"` | `QNS_GOD_OWNER` |
-| `APP_DIST_EPR`, `APP_TELEP`, ... | `QNS_APP_DIST_EPR`, `QNS_APP_TELEP`, ... |
+| `q_ket_0`, `q_ket_1`, `q_bell` | `QuantumState::KET_0`, `QuantumState::KET_1`, `QuantumState::BELL` |
+| `pauli_I`, `pauli_X`, `pauli_Y`, `pauli_Z`, `hadamard`, `cnot`, `cz`, `swap`, `toffoli`, `qor` (matrices) | `QuantumMatrix::IDENTITY`, `QuantumMatrix::PAULI_X`, ..., `QuantumMatrix::HADAMARD`, `QuantumMatrix::CNOT`, `QuantumMatrix::CZ`, `QuantumMatrix::SWAP`, `QuantumMatrix::TOFFOLI`, `QuantumMatrix::OR` |
+| `QNS_GATE_PREFIX + "CNOT"` (gate names) | `QuantumGate::CNOT`, `QuantumGate::PAULI_X`, `QuantumGate::IDENTITY` and so on |
+| `"God"` | `QuantumPhyEntity::SIMULATOR_OWNER` |
+| `APP_TELEP`, `APP_ENT_SWAP`, ... | `QuantumService::TELEPORTATION`, `QuantumService::ENTANGLEMENT_SWAP`, ... |
 | `GetEPRwithFidelity(f)` | `MakeWernerState(f)` |
 | `GetPreHalf`, `GetSufHalf`, `Log2` | `GetFirstHalf`, `GetSecondHalf`, `CountQubits` |
 | `std::vector<std::complex<double>>` | Alias `QuantumTensorData` |
-| Macros `EPS`, `ETERNITY`, `DELIM`, `CLASSICAL_DELAY`, `TELEP_DELAY`, `DIST_EPR_DELAY`, `SETUP_DELAY`, colour codes | Removed. `QNS_EPSILON`; the delays are attributes of the applications |
+| Macros `EPS`, `ETERNITY`, `DELIM`, `CLASSICAL_DELAY`, `TELEP_DELAY`, `DIST_EPR_DELAY`, `SETUP_DELAY`, colour codes | Removed. `QUANTUM_EPSILON`; the delays are attributes of the applications and of the quantum channels |
 | `operator<<`, `operator*`, `operator+`, `operator==` on standard types | Removed |
 | `P0I`, `P1X`, `P1Z`, `pauli_XZ`, `depol` | Removed; they were unused |
 
@@ -144,33 +167,115 @@ Applications and helpers:
 | Before | Now |
 | --- | --- |
 | Every application derives from `Application` | Every application derives from `QuantumApplication`, which provides `SendMessage` and `HandleMessage` |
-| Attributes `PeerAddress`, `PeerPort`, `Port`, `DataSize`, `Pnode` | Attributes `Remote`, `Local`, `PacketSize`; the helpers set them |
+| Attributes `PeerAddress`, `PeerPort`, `Port`, `DataSize`, `Pnode` | Attributes `Remote`, `Local`, `PeerOwner`, `PacketSize`; the helpers set them |
+| Attribute `QChannel` of the applications; helpers constructed from a channel | Attribute `PeerOwner`, the owner name of the other node; helpers take owner names: `TeleportationSourceHelper(qphyent, "Alice", "Bob")` |
 | `DistributeEPRSrcProtocol` and `DistributeEPRDstProtocol`, two applications per ordered pair of nodes, and their helpers | `DistributeEprProtocol`, one object aggregated to each node; no helper is needed |
 | `qphyent->GetConn2Apps(conn, APP_DIST_EPR).first->GetObject<DistributeEPRSrcProtocol>()->GenerateAndDistributeEPR(epr)` | `node->GetObject<DistributeEprProtocol>()->DistributeEpr(dstOwner, epr)`; inside an application, `GetEprProtocol()` |
 | `QuantumPhyEntity::AddConn2Apps`, `GetConn2Apps` | Removed; protocols are found on the node with `GetObject` |
 | The arrival of a qubit could not be observed | Trace sources `EprSent` and `EprReceived` of `DistributeEprProtocol` |
-| `DistillApp` with attribute `Checker` | `DistillSrcApp` (Alice) and `DistillDstApp` (Bob), `DistillSrcHelper`, `DistillDstHelper` |
-| `DistillNestedApp` with attribute `Checker` | `DistillNestedSrcApp`, `DistillNestedDstApp`, `DistillNestedSrcHelper`, `DistillNestedDstHelper` |
+| `DistillApp` with attribute `Checker` | `DistillationSourceApplication` (Alice) and `DistillationDestinationApplication` (Bob), `DistillationSourceHelper`, `DistillationDestinationHelper` |
+| `DistillNestedApp` with attribute `Checker` | `DistillationNestedSourceApplication`, `DistillationNestedDestinationApplication`, `DistillationNestedSourceHelper`, `DistillationNestedDestinationHelper` |
 | `DistillNestedAdaptApp` with attribute `Checker`; `GetWin()` measures | One role, on Alice's node. When it has finished, `PostSelect(owner, flag, 1)` returns the success probability |
-| Fixed delays of 0.1 s, 5 ms and 2.1 s in the applications | Attributes `LocalOperationDelay`, `StepInterval`, `EprInterval` |
+| Fixed delays of 0.1 s, 5 ms and 2.1 s in the applications | Attributes `LocalOperationDelay` and `StepInterval` for the steps a node does on its own. A step that needs a qubit from another node is scheduled with `ScheduleWhenOwned` and runs when the qubit has arrived |
 | Fidelity 0.95 fixed in `EntSwapAdaptLocalApp` | Attribute `EprFidelity` |
 | Results appear in the log only | Every application fires the trace source `Finished`; the script connects to it and reads what it wants from `QuantumPhyEntity`. Trace source `Measure` of `QuantumPhyEntity` |
 | `GetOutput()` of the applications, always empty | Removed; see the line above |
-| Helpers implement `Install` themselves | Helpers derive from `ApplicationHelper`; `Install()` without argument installs on the right end of the channel |
+| Helpers implement `Install` themselves | Helpers derive from `ApplicationHelper`; `Install()` without argument installs on the node the helper was constructed for |
 | `helper.Install(qphyent->GetNode(owner))` | `helper.Install()` or `helper.Install(qphyent->GetQuantumNode(owner))` |
 | `quantum-basis-helper.h` | Removed; it was empty |
 
 Other:
 
-- `QuantumNetworkSimulator` is no longer an `ns3::Object` and no longer part
-  of the user API. Use `QuantumPhyEntity`.
-- `QuantumChannel` keeps the constructors from two owner names and from two
-  quantum nodes; the two constructors from a `std::pair` are gone.
+- `QuantumNetworkSimulator` is now `TensorNetworkBackend`, one of two
+  implementations of the new interface `QuantumBackend`. Scripts do not use a
+  backend directly; they use `QuantumPhyEntity`.
+- `QuantumChannel` has no constructor from owner names any more; see the
+  first table.
 - Public headers no longer include ExaTN headers.
-- `Contract()` takes the new contraction order "auto" by default; see
-  Performance below. The order "distill" and `Checkpoint()` are removed:
-  "auto" finds a cheaper order by itself, so an application no longer has to
-  tell the engine where its subcircuits end.
+- `QuantumPhyEntity::Contract(optimizer)` is now `Compact()`, which means the
+  same for every backend: simplify the stored state without changing a
+  result. On the tensor network backend it contracts with the order of the
+  attribute `Optimizer`, "auto" by default; see Performance below. The order
+  "distill" and `Checkpoint()` are removed: "auto" finds a cheaper order by
+  itself, so an application no longer has to tell the engine where its
+  subcircuits end.
+
+### ns-3 conventions
+
+The module was audited against the documentation and the source of ns-3.49.
+What ns-3 does differently and was changed:
+
+| Before | Now | As in ns-3 |
+| --- | --- | --- |
+| Classical messages were text with `.` between the fields: `JoinMessage`, `SplitMessage` | `QuantumProtocolHeader`, a `Header` that carries bits and names. `SendMessage(header)`, `HandleMessage(header, from)` | `SeqTsHeader`; "every protocol header ... should derive from the abstract Header base class" |
+| An application scheduled its steps with `Simulator::Schedule` and never cancelled them | `QuantumApplication::Schedule` and `ScheduleNow`; stopping the application cancels the steps that have not run | `UdpEchoClient::CancelEvents` |
+| `QuantumApplication` had the trace source `Finished` only | Also `Tx` and `Rx` | `SourceApplication`, `SinkApplication` |
+| Every application had the attribute `QPhyEntity` | Removed; an application reaches the entity through its node | `Socket::CreateSocket(GetNode(), ...)` |
+| No stream assignment in the helper | `QuantumNetStackHelper::AssignStreams(nodes, stream)` | `InternetStackHelper::AssignStreams` |
+| Attributes `EPRGoal`, `EPRMeas`, `EPR` | `EprGoal`, `EprMeasured`, `Epr` | "Do not use all capital letters, even for acronyms" |
+| A quantum channel was a pair of owner names; a qubit "arrived" with a classical message; the entity stored the noise of every node and channel | `QuantumChannel` is a `Channel` with `Delay` and `ErrorModel`; `QuantumNetDevice` is a `NetDevice` with `SendQubit` and the traces `Tx` and `Rx`; `QuantumChannelHelper`; the node and the channel hold their noise models | `PointToPointChannel`, `PointToPointHelper`; `NonCommunicatingNetDevice`; `ReceiveErrorModel` of a device |
+| Applications held a channel | Applications name their peer (`PeerOwner`); the node finds the device | An ns-3 application names a remote address, not a channel |
+| Constants with the prefix `QNS_`; the owner "God" | Constants in the class or struct they belong to: `QuantumGate::CNOT`, `QuantumPhyEntity::SIMULATOR_OWNER` | No project prefix inside the namespace `ns3` |
+| Lists of qubit names given as `PointerValue(CreateObject<QuantumMemory>(names))` | `AttributeContainerValue<StringValue>(names)` for `SrcQubits`, `DstQubits`, `QubitsFormer`, `QubitsLatter` | `AttributeContainerValue` |
+| The owner of a node and the name of a qubit could not be read as attributes | Read-only attributes `Owner`, `Name` | `Node`, attribute `SystemId` |
+| `CheckValid`, `CheckOwned`, `GetWin` | `IsValid`, `IsOwner`, `IsSuccessful` | "prefix the name with is or has" |
+| `std::getenv` | `EnvironmentVariable::Get` | `core/model/environment-variable.h` |
+| `doc/quantum.rst` in an older outline | The outline of `utils/create-module.py`, with the `Traces` subsection | `doc/contributing/source/models.rst` |
+
+Messages changed their size by a few bytes, so results that depend on the
+timing of messages moved in the fifth or sixth digit.
+
+Names. ns-3 asks for no abbreviations, one class per file named after the
+class, and the suffix of the base class. The application classes, their
+helpers and files, and the noise models were renamed accordingly:
+
+| Before | Now |
+| --- | --- |
+| `TelepSrcApp`, `TelepDstApp` in `telep-app.h` | `TeleportationSourceApplication`, `TeleportationDestinationApplication`, each in a file of its own |
+| `TelepAdaptApp`, `TelepLinAdaptApp` | `TeleportationAdaptedApplication`, `TeleportationChainAdaptedApplication` |
+| `EntSwapSrcApp`, `EntSwapDstApp` | `EntanglementSwapSourceApplication`, `EntanglementSwapDestinationApplication` |
+| `EntSwapAdaptApp`, `EntSwapAdaptLocalApp` | `EntanglementSwapAdaptedApplication`, `EntanglementSwapAdaptedLocalApplication` |
+| `DistillSrcApp`, `DistillDstApp` | `DistillationSourceApplication`, `DistillationDestinationApplication` |
+| `DistillNestedSrcApp`, `DistillNestedDstApp`, `DistillNestedAdaptApp` | `DistillationNestedSourceApplication`, `DistillationNestedDestinationApplication`, `DistillationNestedAdaptedApplication` |
+| Helpers `TelepSrcHelper`, `EntSwapAdaptHelper`, `DistillNestedAdaptHelper` and so on | The same rule: `TeleportationSourceHelper`, `EntanglementSwapAdaptedHelper`, `DistillationNestedAdaptedHelper` |
+| Files `telep-*.h`, `ent-swap-*.h`, `distill-*.h` | `teleportation-*.h`, `entanglement-swap-*.h`, `distillation-*.h` |
+| `TimeModel`, `DephaseModel`, `DepolarModel` | `TimeDephasingErrorModel`, `GateDephasingErrorModel`, `DepolarizingErrorModel` |
+| Attributes `DefaultTimeModel`, `DefaultDephaseModel`, `DefaultDepolarModel` | `DefaultMemoryErrorModel`, `DefaultGateErrorModel`, `DefaultChannelErrorModel` |
+| `SetTimeModel`, `SetDephaseModel`, `SetDepolarModel` | `QuantumNode::SetMemoryDephasing`, `QuantumNode::SetGateDephasing`, `QuantumChannel::SetErrorModel` |
+| Examples `telep-lin-example`, `telep-lin-adapt-example` | `teleportation-chain-example`, `teleportation-chain-adapted-example` |
+| Examples `ent-swap-example`, `ent-swap-adapt-example`, `ent-swap-adapt-local-example` | `entanglement-swap-example`, `entanglement-swap-adapted-example`, `entanglement-swap-adapted-local-example` |
+| Examples `distill-nested-example`, `distill-nested-adapt-example` | `distillation-nested-example`, `distillation-nested-adapted-example` |
+
+The type names used on the command line change with the classes, for example
+`--ns3::TeleportationAdaptedApplication::LocalOperationDelay=20ms`, and so do
+the names of the log components.
+
+### Backends
+
+- **A backend interface.** `QuantumBackend` is an `ns3::Object` with the
+  operations on the quantum state. `QuantumPhyEntity` creates the backend
+  named by its new attribute `BackendType`;
+  `QuantumNetStackHelper::SetBackend(type, attributes...)` chooses one for a
+  network, with attributes. The public methods of the interface check and
+  log; a backend implements the private `Do` methods.
+- **A stabilizer backend**, `ns3::StabilizerBackend`, next to the tensor
+  network backend. It takes Clifford gates, stabilizer states and Pauli noise.
+  It keeps the state as independent blocks of entangled qubits, so its cost
+  does not grow with the size of the network; it discards qubits exactly; and
+  it applies Pauli noise exactly to a block with at most `MaxExactGenerators`
+  generators, 12 by default, and samples it for a larger block. It has no
+  external dependency. See `doc/quantum.rst`.
+- Where both backends apply they give the same results. Times on one core:
+
+  | Run | Tensor network | Stabilizer |
+  | --- | --- | --- |
+  | `entanglement-swap-example --nNodes=16` (sampled protocol) | 0.3 s | 0.05 s |
+  | `entanglement-swap-example --nNodes=64` (sampled protocol) | 6.7 s | 0.2 s |
+  | `entanglement-swap-adapted-local-example --nNodes=1024` | 2.1 s | 0.4 s |
+  | Swapping along 128 pairs, backend driven directly | 35 s | 0.002 s |
+  | Swapping along 1,000,000 pairs, backend driven directly | not feasible | 14 s |
+
+- `QuantumMemory::HasQubit` no longer searches a list.
 
 ### Performance
 
@@ -185,17 +290,23 @@ Other:
 
   | Run | Before | Now |
   | --- | --- | --- |
-  | `ent-swap-adapt-example --nNodes=16` | 3.7 s | 0.09 s |
-  | `ent-swap-adapt-example --nNodes=64` | 242 s | 0.31 s |
-  | `ent-swap-example --nNodes=16` (sampled) | more than 580 s | 0.73 s |
-  | `telep-lin-example --nNodes=16` (sampled) | more than 60 s | 1.4 s |
-  | `distill-nested-example --nPairs=16` (sampled) | more than 60 s | 1.7 s |
-  | `distill-nested-adapt-example --nPairs=512` | 2.4 s | 2.3 s |
-  | `ent-swap-adapt-local-example --nNodes=1024` | 2.2 s | 2.4 s |
+  | `entanglement-swap-adapted-example --nNodes=16` | 3.7 s | 0.09 s |
+  | `entanglement-swap-adapted-example --nNodes=64` | 242 s | 0.2 s |
+  | `entanglement-swap-example --nNodes=16` (sampled) | more than 580 s | 0.3 s |
+  | `teleportation-chain-example --nNodes=16` (sampled) | more than 60 s | 0.5 s |
+  | `distillation-nested-example --nPairs=16` (sampled) | more than 60 s | 0.4 s |
+  | `distillation-nested-adapted-example --nPairs=512` | 2.4 s | 2.4 s |
+  | `entanglement-swap-adapted-local-example --nNodes=1024` | 2.2 s | 2.3 s |
+
+- **A measurement no longer touches every qubit.** `Measure` applied memory
+  noise to every qubit of the network; it now applies it to the measured
+  qubit only (see "Changed behavior"). The sampled swapping chain of 64 nodes
+  on the tensor network backend takes 6.7 s instead of 89 s, with the same
+  result. The "Now" column above includes this.
 
 - ExaTN runs every contraction on all cores unless `OMP_NUM_THREADS` is set.
   For the tiny tensors of a network simulation this is far slower than one
-  thread: on a 128-core machine the test suite takes 65 s by default and 0.5 s
+  thread: on a 128-core machine the test suite takes 65 s by default and 0.4 s
   with `OMP_NUM_THREADS=1`. The thread count can only be set from the
   environment, so the module prints a one-line hint when the variable is not
   set on a machine with more than four cores.
@@ -219,7 +330,7 @@ Other:
 ### Build
 
 - The compiler flags that the ExaTN package file adds are applied to
-  `model/quantum-network-simulator.cc` only. Applied to the whole module, they
+  `model/tensor-network-backend.cc` only. Applied to the whole module, they
   disabled the precompiled headers of ns-3.
 - ExaTN is found through the CMake variable or environment variable
   `ExaTN_DIR`, default `$HOME/.exatn`. If ExaTN is not found, the module is
@@ -232,5 +343,9 @@ Other:
 - The test suite `quantum` replaces the empty template: `./test.py -s quantum`.
 - The examples take command-line arguments instead of `#define N`, print their
   results, and are listed in `test/examples-to-run.py`.
+- `examples/netsquid-examples` no longer contains `repeater_chain.py` and
+  `entanglenodes.py`. They are modified files of the NetSquid package, which
+  has its own licence; `examples/netsquid-examples/README.md` says how to get
+  them.
 - A GitHub Actions workflow builds ExaTN and ns-3 with the module and runs the
   test suite, the examples and the ns-3 style check on every push.

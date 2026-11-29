@@ -15,7 +15,6 @@
 namespace ns3
 {
 
-class QuantumChannel;
 class QuantumNode;
 class QuantumPhyEntity;
 
@@ -23,13 +22,13 @@ class QuantumPhyEntity;
  * @ingroup quantum
  * Base class of the helpers that install quantum applications.
  *
- * On top of ApplicationHelper, the class sets the QPhyEntity attribute, knows
- * on which node an application bound to a quantum channel belongs, and wires
- * the classical messages between the two ends of a channel: when it installs
- * an application, it sets the Local and Remote attributes from the owner names
- * and service names that the derived helper declared. The nodes must
- * therefore have their IP addresses before Install() is called, as for the
- * application helpers of ns-3.
+ * On top of ApplicationHelper, the class knows on which node an application
+ * belongs and which node it works with, and wires the classical messages
+ * between the two: when it installs an application, it sets the PeerOwner,
+ * Local and Remote attributes from the owner names and service names that
+ * the derived helper declared. The nodes must therefore have their IP
+ * addresses before Install() is called, as for the application helpers of
+ * ns-3.
  */
 class QuantumApplicationHelper : public ApplicationHelper
 {
@@ -53,8 +52,8 @@ class QuantumApplicationHelper : public ApplicationHelper
     ApplicationContainer Install(Ptr<QuantumNode> node);
 
     /**
-     * Install the application on the node it belongs to: the end of the
-     * quantum channel that the helper was constructed for.
+     * Install the application on the node it belongs to: the one that the
+     * helper was constructed for.
      *
      * @return The installed application.
      */
@@ -69,13 +68,35 @@ class QuantumApplicationHelper : public ApplicationHelper
     void SetHome(const std::string& owner);
 
     /**
-     * Make the application send its messages to a service of a node. Install()
-     * sets the Remote attribute accordingly.
+     * Name the node that the application works with. Install() sets the
+     * PeerOwner attribute accordingly.
+     *
+     * @param owner Owner name of the node.
+     */
+    void SetPeer(const std::string& owner);
+
+    /**
+     * Name the node that the application works with, and make the
+     * application send its messages to a service of that node. Install()
+     * sets the PeerOwner and Remote attributes accordingly.
      *
      * @param owner Owner name of the node.
      * @param service Name of the service; see QuantumNode::GetServicePort().
      */
     void SetPeer(const std::string& owner, const std::string& service);
+
+    /**
+     * Name the service of one protocol between two nodes, so that several
+     * instances of the protocol on a node do not share a port.
+     *
+     * @param protocol Name of the protocol; see QuantumService.
+     * @param srcOwner Owner name of the node that starts the protocol.
+     * @param dstOwner Owner name of the other node.
+     * @return The service name.
+     */
+    static std::string MakeServiceName(const std::string& protocol,
+                                       const std::string& srcOwner,
+                                       const std::string& dstOwner);
 
     /**
      * Make the application receive messages on a service of its node.

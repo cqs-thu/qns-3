@@ -7,27 +7,42 @@
 #ifndef QUANTUM_CHANNEL_H
 #define QUANTUM_CHANNEL_H
 
-#include "ns3/object.h"
+#include "ns3/channel.h"
+#include "ns3/nstime.h"
 #include "ns3/ptr.h"
 
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace ns3
 {
 
-class QuantumNode;
+class Packet;
+class QuantumErrorModel;
+class QuantumNetDevice;
 
 /**
  * @ingroup quantum
- * A directed quantum link from a source node to a destination node.
+ * A quantum channel between two nodes.
  *
- * The channel identifies the two ends of a link. It does not move packets:
- * the hand-over of a qubit is announced by a message over the classical
- * network, and the noise of the link is the DepolarModel that
- * QuantumPhyEntity holds for it.
+ * The name has two meanings, and this class is both. In ns-3 a channel is the
+ * medium that links net devices: this channel links two QuantumNetDevice
+ * objects, and a qubit that one of them sends arrives at the other after the
+ * Delay of the channel. In quantum information a channel is a completely
+ * positive, trace-preserving map: on arrival the qubit has undergone the map
+ * that the ErrorModel of the channel gives for the time of flight, for
+ * example a depolarizing channel.
+ *
+ * A classical ns-3 channel is the special case in which the map only acts on
+ * the computational basis: a bit-flip channel is what RateErrorModel is for
+ * bits. A qubit cannot be copied, so a quantum channel has two ends and never
+ * broadcasts.
+ *
+ * Qubits can travel both ways. QuantumChannelHelper creates the channel and
+ * its two devices.
  */
-class QuantumChannel : public Object
+class QuantumChannel : public Channel
 {
   public:
     /**
@@ -36,57 +51,73 @@ class QuantumChannel : public Object
      */
     static TypeId GetTypeId();
 
-    QuantumChannel() = default;
+    QuantumChannel();
+    ~QuantumChannel() override;
 
     /**
-     * Constructor.
+     * Attach a device to the channel. A channel takes two devices.
      *
-     * @param srcOwner Owner name of the source node.
-     * @param dstOwner Owner name of the destination node.
+     * @param device The device.
      */
-    QuantumChannel(const std::string& srcOwner, const std::string& dstOwner);
+    void Attach(Ptr<QuantumNetDevice> device);
 
     /**
-     * Constructor.
+     * Carry a qubit to the other end of the channel.
      *
-     * @param src The source node.
-     * @param dst The destination node.
+     * @param qubit Name of the qubit.
+     * @param packet The packet that travels with the qubit.
+     * @param src The device that sends.
      */
-    QuantumChannel(Ptr<QuantumNode> src, Ptr<QuantumNode> dst);
+    void TransmitStart(const std::string& qubit, Ptr<Packet> packet, Ptr<QuantumNetDevice> src);
+
+    std::size_t GetNDevices() const override;
+    Ptr<NetDevice> GetDevice(std::size_t i) const override;
 
     /**
-     * Get the source.
+     * Get one of the two devices of the channel.
      *
-     * @return The owner name of the source node.
+     * @param i Index of the device, 0 for the source and 1 for the destination.
+     * @return The device.
      */
-    std::string GetSrcOwner() const;
+    Ptr<QuantumNetDevice> GetQuantumDevice(std::size_t i) const;
 
     /**
-     * Get the destination.
+     * Get the device at the other end.
      *
-     * @return The owner name of the destination node.
+     * @param device One device of the channel.
+     * @return The other device, or null if only one is attached.
      */
-    std::string GetDstOwner() const;
+    Ptr<QuantumNetDevice> GetPeer(const QuantumNetDevice* device) const;
 
     /**
-     * Get both ends.
+     * Get the time a qubit takes to cross the channel.
      *
-     * @return The owner names of the source and of the destination.
+     * @return The delay.
      */
-    std::pair<std::string, std::string> GetOwners() const;
+    Time GetDelay() const;
 
     /**
-     * Name the service that a protocol offers over this channel.
+     * Get the noise of the channel.
      *
-     * @param protocol Name of the protocol.
-     * @return A name unique to the protocol and the channel, for
-     *         QuantumNode::GetServicePort().
+     * @return The error model, or null if the channel uses the default of
+     *         QuantumPhyEntity.
      */
-    std::string GetServiceName(const std::string& protocol) const;
+    Ptr<QuantumErrorModel> GetErrorModel() const;
+
+    /**
+     * Set the noise of the channel.
+     *
+     * @param model The error model.
+     */
+    void SetErrorModel(Ptr<QuantumErrorModel> model);
+
+  protected:
+    void DoDispose() override;
 
   private:
-    std::string m_srcOwner; //!< Owner name of the source node
-    std::string m_dstOwner; //!< Owner name of the destination node
+    Time m_delay;                                 //!< Time of flight of a qubit
+    Ptr<QuantumErrorModel> m_errorModel;          //!< Noise of the channel, if set
+    std::vector<Ptr<QuantumNetDevice>> m_devices; //!< The devices at the two ends
 };
 
 } // namespace ns3

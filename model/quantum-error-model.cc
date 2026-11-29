@@ -32,7 +32,9 @@ MakeDephasing(Time duration, Time coherenceTime)
 {
     const double probability =
         (1 - std::exp(-duration.GetSeconds() / coherenceTime.GetSeconds())) / 2;
-    return {{"I", "PZ"}, {QNS_PAULI_I, QNS_PAULI_Z}, {1 - probability, probability}};
+    return {{QuantumGate::IDENTITY, QuantumGate::PAULI_Z},
+            {QuantumMatrix::IDENTITY, QuantumMatrix::PAULI_Z},
+            {1 - probability, probability}};
 }
 
 } // namespace
@@ -47,117 +49,155 @@ QuantumErrorModel::GetTypeId()
     return tid;
 }
 
-NS_OBJECT_ENSURE_REGISTERED(TimeModel);
+NS_OBJECT_ENSURE_REGISTERED(TimeDephasingErrorModel);
 
 TypeId
-TimeModel::GetTypeId()
+TimeDephasingErrorModel::GetTypeId()
 {
     static TypeId tid =
-        TypeId("ns3::TimeModel")
+        TypeId("ns3::TimeDephasingErrorModel")
             .SetParent<QuantumErrorModel>()
             .SetGroupName("Quantum")
-            .AddConstructor<TimeModel>()
+            .AddConstructor<TimeDephasingErrorModel>()
             .AddAttribute("CoherenceTime",
                           "Coherence time of the memory; a longer time means less noise.",
                           TimeValue(Seconds(1)),
-                          MakeTimeAccessor(&TimeModel::m_coherenceTime),
+                          MakeTimeAccessor(&TimeDephasingErrorModel::m_coherenceTime),
                           MakeTimeChecker(NanoSeconds(1)));
     return tid;
 }
 
 QuantumOperation
-TimeModel::GetOperation(Time elapsed) const
+TimeDephasingErrorModel::GetOperation(Time elapsed) const
 {
     NS_LOG_FUNCTION(this << elapsed);
     return MakeDephasing(elapsed, m_coherenceTime);
 }
 
 std::string
-TimeModel::GetDescription() const
+TimeDephasingErrorModel::GetDescription() const
 {
     std::ostringstream oss;
-    oss << "TimeModel with coherence time " << m_coherenceTime.As(Time::S);
+    oss << "TimeDephasingErrorModel with coherence time " << m_coherenceTime.As(Time::S);
     return oss.str();
 }
 
-NS_OBJECT_ENSURE_REGISTERED(DephaseModel);
+NS_OBJECT_ENSURE_REGISTERED(GateDephasingErrorModel);
 
 TypeId
-DephaseModel::GetTypeId()
+GateDephasingErrorModel::GetTypeId()
 {
     static TypeId tid =
-        TypeId("ns3::DephaseModel")
+        TypeId("ns3::GateDephasingErrorModel")
             .SetParent<QuantumErrorModel>()
             .SetGroupName("Quantum")
-            .AddConstructor<DephaseModel>()
+            .AddConstructor<GateDephasingErrorModel>()
             .AddAttribute("CoherenceTime",
                           "Coherence time of the memory in which the gate is modeled to wait.",
                           TimeValue(Seconds(1)),
-                          MakeTimeAccessor(&DephaseModel::m_coherenceTime),
+                          MakeTimeAccessor(&GateDephasingErrorModel::m_coherenceTime),
                           MakeTimeChecker(NanoSeconds(1)))
             .AddAttribute("GateDuration",
                           "Duration of the wait that models the gate.",
                           TimeValue(MicroSeconds(200)),
-                          MakeTimeAccessor(&DephaseModel::m_gateDuration),
+                          MakeTimeAccessor(&GateDephasingErrorModel::m_gateDuration),
                           MakeTimeChecker(Time(0)));
     return tid;
 }
 
 QuantumOperation
-DephaseModel::GetOperation(Time elapsed) const
+GateDephasingErrorModel::GetOperation(Time elapsed) const
 {
     NS_LOG_FUNCTION(this << elapsed);
     return MakeDephasing(m_gateDuration, m_coherenceTime);
 }
 
 std::string
-DephaseModel::GetDescription() const
+GateDephasingErrorModel::GetDescription() const
 {
     std::ostringstream oss;
-    oss << "DephaseModel with coherence time " << m_coherenceTime.As(Time::S)
+    oss << "GateDephasingErrorModel with coherence time " << m_coherenceTime.As(Time::S)
         << " and gate duration " << m_gateDuration.As(Time::S);
     return oss.str();
 }
 
-NS_OBJECT_ENSURE_REGISTERED(DepolarModel);
+NS_OBJECT_ENSURE_REGISTERED(DepolarizingErrorModel);
 
 TypeId
-DepolarModel::GetTypeId()
+DepolarizingErrorModel::GetTypeId()
 {
-    static TypeId tid = TypeId("ns3::DepolarModel")
+    static TypeId tid = TypeId("ns3::DepolarizingErrorModel")
                             .SetParent<QuantumErrorModel>()
                             .SetGroupName("Quantum")
-                            .AddConstructor<DepolarModel>()
+                            .AddConstructor<DepolarizingErrorModel>()
                             .AddAttribute("Fidelity",
                                           "Probability that the qubit is left alone.",
                                           DoubleValue(0.95),
-                                          MakeDoubleAccessor(&DepolarModel::m_fidelity),
+                                          MakeDoubleAccessor(&DepolarizingErrorModel::m_fidelity),
                                           MakeDoubleChecker<double>(0.0, 1.0));
     return tid;
 }
 
 QuantumOperation
-DepolarModel::GetOperation(Time elapsed) const
+DepolarizingErrorModel::GetOperation(Time elapsed) const
 {
     NS_LOG_FUNCTION(this << elapsed);
     const double error = (1 - m_fidelity) / 3;
-    return {{"I", "PX", "PY", "PZ"},
-            {QNS_PAULI_I, QNS_PAULI_X, QNS_PAULI_Y, QNS_PAULI_Z},
-            {m_fidelity, error, error, error}};
+    return {
+        {QuantumGate::IDENTITY, QuantumGate::PAULI_X, QuantumGate::PAULI_Y, QuantumGate::PAULI_Z},
+        {QuantumMatrix::IDENTITY,
+         QuantumMatrix::PAULI_X,
+         QuantumMatrix::PAULI_Y,
+         QuantumMatrix::PAULI_Z},
+        {m_fidelity, error, error, error}};
 }
 
 std::string
-DepolarModel::GetDescription() const
+DepolarizingErrorModel::GetDescription() const
 {
     std::ostringstream oss;
-    oss << "DepolarModel with fidelity " << m_fidelity;
+    oss << "DepolarizingErrorModel with fidelity " << m_fidelity;
     return oss.str();
 }
 
 double
-DepolarModel::GetFidelity() const
+DepolarizingErrorModel::GetFidelity() const
 {
     return m_fidelity;
+}
+
+NS_OBJECT_ENSURE_REGISTERED(BitFlipErrorModel);
+
+TypeId
+BitFlipErrorModel::GetTypeId()
+{
+    static TypeId tid = TypeId("ns3::BitFlipErrorModel")
+                            .SetParent<QuantumErrorModel>()
+                            .SetGroupName("Quantum")
+                            .AddConstructor<BitFlipErrorModel>()
+                            .AddAttribute("ErrorRate",
+                                          "Probability that the qubit is flipped.",
+                                          DoubleValue(0.0),
+                                          MakeDoubleAccessor(&BitFlipErrorModel::m_errorRate),
+                                          MakeDoubleChecker<double>(0.0, 1.0));
+    return tid;
+}
+
+QuantumOperation
+BitFlipErrorModel::GetOperation(Time elapsed) const
+{
+    NS_LOG_FUNCTION(this << elapsed);
+    return {{QuantumGate::IDENTITY, QuantumGate::PAULI_X},
+            {QuantumMatrix::IDENTITY, QuantumMatrix::PAULI_X},
+            {1 - m_errorRate, m_errorRate}};
+}
+
+std::string
+BitFlipErrorModel::GetDescription() const
+{
+    std::ostringstream oss;
+    oss << "BitFlipErrorModel with error rate " << m_errorRate;
+    return oss.str();
 }
 
 } // namespace ns3

@@ -129,7 +129,7 @@ jobs:
       - name: Check the coding style
         working-directory: ns-3
         run: |
-          # examples/netsquid-examples holds third-party scripts and is not checked.
+          # examples/netsquid-examples holds Python scripts for NetSquid and is not checked.
           python3 utils/check-style-clang-format.py \
             contrib/quantum/model contrib/quantum/helper contrib/quantum/test \
             contrib/quantum/doc contrib/quantum/examples/*.cc \

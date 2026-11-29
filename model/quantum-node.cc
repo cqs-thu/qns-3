@@ -6,7 +6,9 @@
 
 #include "quantum-node.h"
 
+#include "quantum-error-model.h"
 #include "quantum-memory.h"
+#include "quantum-net-device.h"
 #include "quantum-phy-entity.h"
 
 #include "ns3/abort.h"
@@ -15,6 +17,9 @@
 #include "ns3/ipv6.h"
 #include "ns3/log.h"
 #include "ns3/node.h"
+#include "ns3/object-factory.h"
+#include "ns3/pointer.h"
+#include "ns3/string.h"
 
 namespace ns3
 {
@@ -26,10 +31,31 @@ NS_OBJECT_ENSURE_REGISTERED(QuantumNode);
 TypeId
 QuantumNode::GetTypeId()
 {
-    static TypeId tid = TypeId("ns3::QuantumNode")
-                            .SetParent<Object>()
-                            .SetGroupName("Quantum")
-                            .AddConstructor<QuantumNode>();
+    static TypeId tid =
+        TypeId("ns3::QuantumNode")
+            .SetParent<Object>()
+            .SetGroupName("Quantum")
+            .AddConstructor<QuantumNode>()
+            .AddAttribute("Owner",
+                          "The owner name of this node. It is set by the constructor "
+                          "and can only be read.",
+                          TypeId::ATTR_GET,
+                          StringValue(""),
+                          MakeStringAccessor(&QuantumNode::m_owner),
+                          MakeStringChecker())
+            .AddAttribute("MemoryErrorModel",
+                          "Memory noise of the qubits in the memory of this node. The "
+                          "DefaultMemoryErrorModel of QuantumPhyEntity if left unset.",
+                          PointerValue(),
+                          MakePointerAccessor(&QuantumNode::m_memoryModel),
+                          MakePointerChecker<QuantumErrorModel>())
+            .AddAttribute("GateErrorModel",
+                          "Noise of the gates that this node applies, unless a gate has a "
+                          "model of its own. The DefaultGateErrorModel of QuantumPhyEntity "
+                          "if left unset.",
+                          PointerValue(),
+                          MakePointerAccessor(&QuantumNode::m_gateModel),
+                          MakePointerChecker<QuantumErrorModel>());
     return tid;
 }
 
@@ -52,6 +78,9 @@ QuantumNode::DoDispose()
     NS_LOG_FUNCTION(this);
     m_qphyent = nullptr;
     m_memory = nullptr;
+    m_memoryModel = nullptr;
+    m_gateModel = nullptr;
+    m_gateModels.clear();
     Object::DoDispose();
 }
 
@@ -182,15 +211,58 @@ QuantumNode::HasQubit(const std::string& qubit) const
 }
 
 void
-QuantumNode::SetTimeModel(Time coherenceTime)
+QuantumNode::SetMemoryDephasing(Time coherenceTime)
 {
-    m_qphyent->SetTimeModel(m_owner, coherenceTime);
+    NS_LOG_FUNCTION(this << coherenceTime);
+    m_memoryModel = CreateObjectWithAttributes<TimeDephasingErrorModel>("CoherenceTime",
+                                                                        TimeValue(coherenceTime));
 }
 
 void
-QuantumNode::SetDephaseModel(const std::string& gate, Time coherenceTime)
+QuantumNode::SetGateDephasing(const std::string& gate, Time coherenceTime)
 {
-    m_qphyent->SetDephaseModel(m_owner, gate, coherenceTime);
+    NS_LOG_FUNCTION(this << gate << coherenceTime);
+    SetGateErrorModel(
+        gate,
+        CreateObjectWithAttributes<GateDephasingErrorModel>("CoherenceTime",
+                                                            TimeValue(coherenceTime)));
+}
+
+Ptr<QuantumErrorModel>
+QuantumNode::GetMemoryErrorModel() const
+{
+    return m_memoryModel;
+}
+
+Ptr<QuantumErrorModel>
+QuantumNode::GetGateErrorModel(const std::string& gate) const
+{
+    const auto it = m_gateModels.find(gate);
+    return it == m_gateModels.end() ? m_gateModel : it->second;
+}
+
+void
+QuantumNode::SetGateErrorModel(const std::string& gate, Ptr<QuantumErrorModel> model)
+{
+    NS_LOG_FUNCTION(this << gate << model);
+    m_gateModels[gate] = model;
+}
+
+Ptr<QuantumNetDevice>
+QuantumNode::GetDeviceTo(const std::string& owner) const
+{
+    Ptr<Node> node = GetNode();
+    for (uint32_t i = 0; node && i < node->GetNDevices(); ++i)
+    {
+        Ptr<QuantumNetDevice> device = DynamicCast<QuantumNetDevice>(node->GetDevice(i));
+        Ptr<QuantumNetDevice> peer = device ? device->GetPeer() : nullptr;
+        Ptr<QuantumNode> peerNode = peer ? peer->GetNode()->GetObject<QuantumNode>() : nullptr;
+        if (peerNode && peerNode->GetOwner() == owner)
+        {
+            return device;
+        }
+    }
+    return nullptr;
 }
 
 } // namespace ns3

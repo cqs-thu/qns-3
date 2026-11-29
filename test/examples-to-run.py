@@ -7,13 +7,30 @@
 #
 # See test.py for more information.
 cpp_examples = [
-    ("telep-lin-example", "True", "False"),
-    ("telep-lin-adapt-example --nNodes=4", "True", "False"),
-    ("ent-swap-example", "True", "False"),
-    ("ent-swap-adapt-example --nNodes=4", "True", "False"),
-    ("ent-swap-adapt-local-example --nNodes=16", "True", "False"),
-    ("distill-nested-example", "True", "False"),
-    ("distill-nested-adapt-example --nPairs=4", "True", "False"),
+    ("teleportation-chain-example", "True", "False"),
+    ("teleportation-chain-adapted-example --nNodes=4", "True", "False"),
+    ("entanglement-swap-example", "True", "False"),
+    ("entanglement-swap-adapted-example --nNodes=4", "True", "False"),
+    ("entanglement-swap-adapted-local-example --nNodes=16", "True", "False"),
+    ("distillation-nested-example", "True", "False"),
+    ("distillation-nested-adapted-example --nPairs=4", "True", "False"),
+    # The same examples on the stabilizer backend, at sizes that the tensor
+    # network backend does not reach.
+    (
+        "entanglement-swap-example --nNodes=32 --ns3::QuantumPhyEntity::BackendType=ns3::StabilizerBackend",
+        "True",
+        "False",
+    ),
+    (
+        "entanglement-swap-adapted-local-example --nNodes=1024 --ns3::QuantumPhyEntity::BackendType=ns3::StabilizerBackend",
+        "True",
+        "False",
+    ),
+    (
+        "distillation-nested-example --nPairs=8 --ns3::QuantumPhyEntity::BackendType=ns3::StabilizerBackend",
+        "True",
+        "False",
+    ),
 ]
 
 # A list of Python examples to run in order to ensure that they remain

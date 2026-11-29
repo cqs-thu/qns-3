@@ -17,16 +17,16 @@ const QuantumTensorData*
 FindBuiltinGate(const std::string& name)
 {
     static const std::map<std::string, const QuantumTensorData*> builtinGates{
-        {QNS_GATE_I, &QNS_PAULI_I},
-        {QNS_GATE_PX, &QNS_PAULI_X},
-        {QNS_GATE_PY, &QNS_PAULI_Y},
-        {QNS_GATE_PZ, &QNS_PAULI_Z},
-        {QNS_GATE_H, &QNS_HADAMARD},
-        {QNS_GATE_CNOT, &QNS_CNOT},
-        {QNS_GATE_CZ, &QNS_CZ},
-        {QNS_GATE_SWAP, &QNS_SWAP},
-        {QNS_GATE_TOFF, &QNS_TOFFOLI},
-        {QNS_GATE_QOR, &QNS_QOR},
+        {QuantumGate::IDENTITY, &QuantumMatrix::IDENTITY},
+        {QuantumGate::PAULI_X, &QuantumMatrix::PAULI_X},
+        {QuantumGate::PAULI_Y, &QuantumMatrix::PAULI_Y},
+        {QuantumGate::PAULI_Z, &QuantumMatrix::PAULI_Z},
+        {QuantumGate::HADAMARD, &QuantumMatrix::HADAMARD},
+        {QuantumGate::CNOT, &QuantumMatrix::CNOT},
+        {QuantumGate::CZ, &QuantumMatrix::CZ},
+        {QuantumGate::SWAP, &QuantumMatrix::SWAP},
+        {QuantumGate::TOFFOLI, &QuantumMatrix::TOFFOLI},
+        {QuantumGate::OR, &QuantumMatrix::OR},
     };
     auto it = builtinGates.find(name);
     return it == builtinGates.end() ? nullptr : it->second;

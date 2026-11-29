@@ -7,8 +7,8 @@
 #ifndef QUANTUM_PHY_ENTITY_H
 #define QUANTUM_PHY_ENTITY_H
 
+#include "quantum-backend.h"
 #include "quantum-basis.h"
-#include "quantum-network-simulator.h"
 
 #include "ns3/nstime.h"
 #include "ns3/object.h"
@@ -16,7 +16,7 @@
 #include "ns3/traced-callback.h"
 
 #include <map>
-#include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,6 +24,7 @@
 namespace ns3
 {
 
+class EventImpl;
 class Node;
 class QuantumChannel;
 class QuantumErrorModel;
@@ -37,24 +38,33 @@ class UniformRandomVariable;
  * The physical layer shared by all nodes of a quantum network.
  *
  * Entangled qubits have no state of their own, so the state of all qubits of
- * the network lives in this one object rather than in the nodes. On top of the
- * tensor-network engine, QuantumNetworkSimulator, the entity adds what makes
- * the state physical:
+ * the network lives in this one object rather than in the nodes. A
+ * QuantumBackend stores the state; the BackendType attribute chooses which
+ * one. On top of it, the entity adds what makes the state physical:
  *
- * - ownership: a node may only act on the qubits in its own memory;
- * - memory noise: before a qubit is touched, it suffers the noise accumulated
- *   since it was last touched (TimeModel by default);
+ * - ownership: a node may only act on the qubits in its own memory, and a
+ *   qubit that is crossing a quantum channel is in no memory;
+ * - memory noise: when a qubit is used or read, it first suffers the noise
+ *   of the memory for the time it has waited (the MemoryErrorModel of its
+ *   QuantumNode; TimeDephasingErrorModel by default);
  * - gate noise: a gate applied by a node is followed by noise on its qubits
- *   (DephaseModel by default);
- * - channel noise: a qubit that arrives over a quantum channel suffers the
- *   noise of that channel (DepolarModel by default).
+ *   (the GateErrorModel of the QuantumNode; GateDephasingErrorModel by
+ *   default);
+ * - channel noise: a qubit that arrives over a quantum channel has suffered
+ *   the noise of that channel for the time of flight (the ErrorModel of the
+ *   QuantumChannel; DepolarizingErrorModel by default).
  *
- * The owner #QNS_GOD_OWNER is exempt from the ownership check and from gate
- * noise.
+ * The node and the channel hold their noise models; the entity holds the
+ * defaults. The owner #SIMULATOR_OWNER is exempt from the ownership check and
+ * from gate noise, but it cannot reach a qubit that is crossing a channel.
  */
 class QuantumPhyEntity : public Object
 {
   public:
+    /// Owner name for an operation that the simulation itself performs: it may act on any
+    /// qubit and its gates have no noise.
+    static inline const std::string SIMULATOR_OWNER{"Simulator"};
+
     /**
      * Get the type ID.
      * @return The object TypeId.
@@ -90,6 +100,27 @@ class QuantumPhyEntity : public Object
      * @return The owner names, in the order the nodes were added.
      */
     std::vector<std::string> GetOwners() const;
+
+    /// @}
+
+    /// @name Backend
+    /// @{
+
+    /**
+     * Get the backend that stores the quantum state.
+     *
+     * @return The backend.
+     */
+    Ptr<QuantumBackend> GetBackend() const;
+
+    /**
+     * Replace the backend that the BackendType attribute created, for example
+     * by one with attributes of its own. This is possible only while no qubit
+     * exists.
+     *
+     * @param backend The backend.
+     */
+    void SetBackend(Ptr<QuantumBackend> backend);
 
     /// @}
 
@@ -165,6 +196,11 @@ class QuantumPhyEntity : public Object
     /**
      * Measure one qubit in the computational basis.
      *
+     * Only the measured qubit gets its memory noise first. The noise of the
+     * other qubits commutes with the measurement, so it is applied when those
+     * qubits are next touched or read; a measurement therefore costs the same
+     * however many qubits the network has.
+     *
      * @param owner Owner that measures; it must own the qubit.
      * @param qubit Name of the qubit.
      * @return The outcome and the probabilities of both outcomes.
@@ -182,9 +218,10 @@ class QuantumPhyEntity : public Object
     double PostSelect(const std::string& owner, const std::string& qubit, unsigned outcome);
 
     /**
-     * Compute the reduced density matrix of some qubits without disturbing them.
+     * Compute the reduced density matrix of some qubits, as it is now: the
+     * qubits first get the memory noise of the time they have waited.
      *
-     * @param owner Owner that asks; unless it is #QNS_GOD_OWNER, it must own the qubits.
+     * @param owner Owner that asks; unless it is #SIMULATOR_OWNER, it must own the qubits.
      * @param qubits Names of the n qubits.
      * @return The density matrix, with 2^n * 2^n entries.
      */
@@ -192,23 +229,21 @@ class QuantumPhyEntity : public Object
                                         const std::vector<std::string>& qubits);
 
     /**
-     * Discard qubits, after applying their memory noise.
+     * Discard qubits.
      *
      * @param qubits Names of the qubits to trace out.
      */
     void PartialTrace(const std::vector<std::string>& qubits);
 
     /**
-     * Contract the tensor network into a single tensor.
-     *
-     * @param optimizer Name of the contraction order optimizer; see
-     *                  QuantumNetworkSimulator::Contract().
-     * @return The density matrix of all remaining qubits.
+     * Simplify the stored state; see QuantumBackend::Compact(). This changes
+     * no result. A protocol calls it after it has discarded many qubits.
      */
-    QuantumTensorData Contract(const std::string& optimizer = "auto");
+    void Compact();
 
     /**
-     * Compute the fidelity of two qubits with respect to the Bell state #QNS_BELL.
+     * Compute the fidelity of two qubits with respect to the Bell state
+     * #QuantumState::BELL, as it is now; see PeekDensityMatrix().
      *
      * @param epr Names of the two qubits.
      * @return The fidelity.
@@ -235,41 +270,45 @@ class QuantumPhyEntity : public Object
      */
     void SetErrorModel(Ptr<QuantumErrorModel> model, const std::string& qubit);
 
-    /**
-     * Set the memory noise of the qubits that an owner generates from now on.
-     *
-     * @param owner Owner name.
-     * @param coherenceTime Coherence time of the memory; see TimeModel.
-     */
-    void SetTimeModel(const std::string& owner, Time coherenceTime);
+    /// @}
+
+    /// @name Qubits on a quantum channel
+    /// @{
 
     /**
-     * Set the noise of a gate applied by an owner.
+     * Take a qubit out of the memory of its owner, to send it over a quantum
+     * channel. Until AcceptQubit() the qubit is in no memory, and nobody can
+     * act on it or read it, not even #SIMULATOR_OWNER.
      *
-     * @param owner Owner name.
-     * @param gate Name of the gate.
-     * @param coherenceTime Coherence time of the gate; see DephaseModel.
-     */
-    void SetDephaseModel(const std::string& owner, const std::string& gate, Time coherenceTime);
-
-    /**
-     * Set the noise of a quantum channel.
-     *
-     * @param channel The channel.
-     * @param fidelity Fidelity of a Bell pair distributed over the channel; see DepolarModel.
-     */
-    void SetDepolarModel(Ptr<QuantumChannel> channel, double fidelity);
-
-    /**
-     * Apply the noise of a quantum channel to a qubit that arrives over it.
-     *
-     * @param srcOwner Owner name of the node that sent the qubit.
-     * @param dstOwner Owner name of the node that received the qubit.
+     * @param owner Owner that sends the qubit; it must own it.
      * @param qubit Name of the qubit.
      */
-    void ApplyChannelNoise(const std::string& srcOwner,
-                           const std::string& dstOwner,
-                           const std::string& qubit);
+    void ReleaseQubit(const std::string& owner, const std::string& qubit);
+
+    /**
+     * Put a qubit that has crossed a quantum channel into the memory of its
+     * new owner, after the channel has acted on it.
+     *
+     * @param owner Owner that receives the qubit.
+     * @param qubit Name of the qubit.
+     * @param channel The channel that the qubit crossed.
+     */
+    void AcceptQubit(const std::string& owner,
+                     const std::string& qubit,
+                     Ptr<QuantumChannel> channel);
+
+    /**
+     * Run an event as soon as an owner holds certain qubits: at once if it
+     * holds them already, else when the last of them arrives.
+     *
+     * @param owner Owner name. With #SIMULATOR_OWNER the event runs as soon as
+     *              the qubits exist and none of them is crossing a channel.
+     * @param qubits Names of the qubits.
+     * @param event The event.
+     */
+    void WhenOwned(const std::string& owner,
+                   const std::vector<std::string>& qubits,
+                   const Ptr<EventImpl>& event);
 
     /// @}
 
@@ -282,16 +321,17 @@ class QuantumPhyEntity : public Object
      * @param qubits Names of the qubits.
      * @return True if all of the qubits are valid.
      */
-    bool CheckValid(const std::vector<std::string>& qubits) const;
+    bool IsValid(const std::vector<std::string>& qubits) const;
 
     /**
      * Check whether an owner owns qubits.
      *
      * @param owner Owner name.
      * @param qubits Names of the qubits.
-     * @return True if @p owner is #QNS_GOD_OWNER or owns all of the qubits.
+     * @return True if @p owner owns all of the qubits. #SIMULATOR_OWNER owns
+     *         every qubit that is not crossing a channel.
      */
-    bool CheckOwned(const std::string& owner, const std::vector<std::string>& qubits) const;
+    bool IsOwner(const std::string& owner, const std::vector<std::string>& qubits) const;
 
     /// @}
 
@@ -322,10 +362,13 @@ class QuantumPhyEntity : public Object
     void NotifyConstructionCompleted() override;
 
   private:
+    /// Prefix of the names of the ancilla qubits that the entity allocates.
+    static inline const std::string ANCILLA_PREFIX{"ancilla#"};
+
     /**
      * Get the memory of an owner.
      *
-     * @param owner Owner name, possibly #QNS_GOD_OWNER.
+     * @param owner Owner name, possibly #SIMULATOR_OWNER.
      * @return The memory holding the qubits of the owner.
      */
     Ptr<QuantumMemory> GetMemory(const std::string& owner) const;
@@ -339,7 +382,16 @@ class QuantumPhyEntity : public Object
     void RegisterQubits(const std::string& owner, const std::vector<std::string>& qubits);
 
     /**
-     * Apply to a qubit the memory noise accumulated since it was last touched.
+     * Get the memory noise model of an owner.
+     *
+     * @param owner Owner name, possibly #SIMULATOR_OWNER.
+     * @return The model of the node of the owner, else the default.
+     */
+    Ptr<QuantumErrorModel> GetMemoryModel(const std::string& owner) const;
+
+    /**
+     * Apply to a qubit the memory noise accumulated since it was last touched
+     * or read. Memory noise is applied lazily, when a qubit is next used.
      *
      * @param qubit Name of the qubit.
      */
@@ -356,25 +408,36 @@ class QuantumPhyEntity : public Object
                         const std::string& gate,
                         const std::vector<std::string>& qubits);
 
-    std::unique_ptr<QuantumNetworkSimulator> m_engine; //!< Joint state of all qubits
+    TypeId m_backendType;          //!< Type of the backend to create
+    Ptr<QuantumBackend> m_backend; //!< Joint state of all qubits
 
     std::vector<std::string> m_owners;               //!< Owner names, in order of addition
     std::map<std::string, Ptr<QuantumNode>> m_nodes; //!< Node of each owner
-    Ptr<QuantumMemory> m_godMemory;                  //!< Qubits created by QNS_GOD_OWNER
+    Ptr<QuantumMemory> m_simulatorMemory;            //!< Qubits created by the simulator
     uint32_t m_ancillaCount{0};                      //!< Number of ancilla names allocated
 
-    Ptr<QuantumErrorModel> m_defaultTimeModel;    //!< Memory noise unless set otherwise
-    Ptr<QuantumErrorModel> m_defaultDephaseModel; //!< Gate noise unless set otherwise
-    Ptr<QuantumErrorModel> m_defaultDepolarModel; //!< Channel noise unless set otherwise
+    Ptr<QuantumErrorModel> m_defaultMemoryModel;  //!< Memory noise unless set otherwise
+    Ptr<QuantumErrorModel> m_defaultGateModel;    //!< Gate noise unless set otherwise
+    Ptr<QuantumErrorModel> m_defaultChannelModel; //!< Channel noise unless set otherwise
 
     std::map<std::string, Time> m_qubitTime; //!< When each qubit was last touched
     std::map<std::string, Ptr<QuantumErrorModel>> m_qubitModel; //!< Memory noise of each qubit
-    std::map<std::string, Ptr<QuantumErrorModel>>
-        m_ownerModel; //!< Memory noise of new qubits, per owner
-    /// Gate noise, per owner and gate.
-    std::map<std::pair<std::string, std::string>, Ptr<QuantumErrorModel>> m_gateModel;
-    /// Channel noise, per source and destination.
-    std::map<std::pair<std::string, std::string>, Ptr<QuantumErrorModel>> m_channelModel;
+
+    /// An event that waits for an owner to hold qubits.
+    struct Waiting
+    {
+        std::string owner;               //!< The owner
+        std::vector<std::string> qubits; //!< The qubits it must hold
+        Ptr<EventImpl> event;            //!< The event to run then
+    };
+
+    std::vector<Waiting> m_waiting;   //!< Events registered with WhenOwned()
+    std::set<std::string> m_inFlight; //!< Qubits that are crossing a channel
+
+    /**
+     * Run the events whose owner now holds its qubits.
+     */
+    void NotifyOwned();
 
     Ptr<UniformRandomVariable> m_random; //!< Picks measurement outcomes
 
