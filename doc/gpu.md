@@ -1,18 +1,103 @@
 # Running on a GPU
 
-qns-3 can run its tensor contractions on an NVIDIA GPU through ExaTN. The
-module itself needs no change: you build ExaTN with CUDA, with the two patches
-in `patches/`, and build ns-3 against it.
+qns-3 can contract its tensor networks on an NVIDIA GPU in two ways:
 
-Read "What to expect" first. For the protocols of this module a GPU gives the
-same results and is slower than one CPU core, because the tensors are small.
+1. with the backend `ns3::CuTensorNetBackend`, which uses cuTensorNet of
+   NVIDIA cuQuantum. This is the simpler way: cuQuantum is installed from a
+   package, and a simulation chooses the backend when it runs.
+2. with `ns3::TensorNetworkBackend` and a build of ExaTN for the GPU, which
+   needs the two patches in `patches/`.
 
-## Requirements
+Both give the same results as the CPU. Read "What to expect" in each part
+first: for the protocols of this module a GPU does not make a contraction
+faster, because the tensors are small.
+
+## 1. The cuTensorNet backend
+
+### Requirements
+
+- An NVIDIA GPU and the CUDA toolkit. Tested with an RTX 4090 and CUDA 12.6.
+- cuQuantum with cuTensorNet, and cuTENSOR. Tested with cuQuantum 24.11
+  (cuTensorNet 2.6.0) and cuTENSOR 2.0.2. NVIDIA distributes both as conda and
+  pip packages and as archives.
+
+### Build
+
+Tell CMake where cuQuantum is. ExaTN is still needed for the module as a
+whole.
+
+```bash
+./ns3 configure --enable-examples --enable-tests -- \
+      -DCUTENSORNET_ROOT=/path/to/cuquantum \
+      -DCUTENSOR_ROOT=/path/to/cutensor \
+      -DCUDAToolkit_ROOT=/usr/local/cuda
+./ns3 build
+```
+
+`CUTENSOR_ROOT` is only needed when cuTENSOR is not in the directory of
+cuQuantum, and `CUDAToolkit_ROOT` only when CMake does not find CUDA by
+itself. The configuration prints `contrib/quantum: cuTensorNet found in ...`.
+Without these options the module builds as before, and choosing the backend
+stops the simulation with a message.
+
+### Run
+
+```bash
+export CUDA_VISIBLE_DEVICES=0        # the GPU to use
+./ns3 run "distillation-nested-adapted-example --nPairs=128 --ns3::QuantumPhyEntity::BackendType=ns3::CuTensorNetBackend"
+./test.py -s quantum                 # also tests the backend when a GPU is visible
+```
+
+The backend uses the first GPU that the process sees and takes memory as it
+needs it, a few tens of megabytes for the examples. On a shared machine set
+`CUDA_VISIBLE_DEVICES` to a card that is free.
+
+### What to expect
+
+Measured on one RTX 4090 against the ExaTN backend on one CPU core of the same
+server. The results are identical to the six digits that the examples print,
+except where noted.
+
+| Run | ExaTN, one core | cuTensorNet, one GPU |
+| --- | --- | --- |
+| `entanglement-swap-adapted-example --nNodes=64` | 0.3 s | 1.0 s |
+| `teleportation-chain-adapted-example --nNodes=64` | 0.4 s | 1.1 s |
+| `entanglement-swap-adapted-local-example --nNodes=1024` | 2.6 s | 3.5 s |
+| `distillation-nested-adapted-example --nPairs=128` | 0.8 s | 1.6 s |
+| `distillation-nested-adapted-example --nPairs=512` | 3.8 s | 5.4 s |
+| `entanglement-swap-example --nNodes=16` (sampled) | 0.7 s | 1.2 s |
+| `entanglement-swap-example --nNodes=64` (sampled) | 9.7 s | 1.2 s |
+| `teleportation-chain-example --nNodes=16` (sampled) | 0.5 s | 1.4 s |
+| `distillation-nested-example --nPairs=16` (sampled) | 0.5 s | 0.8 s |
+
+Three things explain the numbers:
+
+- Starting CUDA and cuTensorNet takes about 0.7 s, once per process. Short runs
+  are therefore slower.
+- One contraction on the GPU costs a fraction of a millisecond to a few
+  milliseconds whatever its size, because the tensors are tiny. The GPU itself
+  gains nothing here; it would with tensors of more than about twenty legs.
+- The backend contracts only the block of the qubits that a query asks about
+  and keeps a small block as one tensor. This is why the sampled chain of 64
+  nodes, which measures 124 times, is faster than on the ExaTN backend, which
+  contracts the network of all qubits at every measurement. The gain comes
+  from the bookkeeping, not from the GPU.
+
+The run with 512 pairs differs in the sixth digit (0.500003 and 0.500004):
+the state is divided by a very small success probability, which amplifies
+rounding.
+
+## 2. ExaTN built for the GPU
+
+The module itself needs no change: you build ExaTN with CUDA, with the two
+patches in `patches/`, and build ns-3 against it.
+
+### Requirements
 
 - An NVIDIA GPU and the CUDA toolkit. Tested with an RTX 4090 and CUDA 12.6.
 - ExaTN revision `c528f7e`, as for the CPU build.
 
-## 1. Build ExaTN for the GPU
+### 1. Build ExaTN for the GPU
 
 ```bash
 git clone --recursive https://github.com/ORNL-QCI/exatn.git exatn-gpu
@@ -45,7 +130,7 @@ Notes:
 - To rebuild after changing a patch, first remove the files that the build
   left in the source tree: `git -C exatn-gpu/tpls/ExaTensor clean -fdxq`.
 
-### The two patches
+#### The two patches
 
 - `patches/exatn.patch` fixes a crash at exit. `exatn::initialize()` could
   return before ExaTN had started CUDA. A program that then registers
@@ -56,14 +141,14 @@ Notes:
   Without it ExaTN sends only very large contractions to the GPU, and no
   setting changes that.
 
-## 2. Build ns-3 against it
+### 2. Build ns-3 against it
 
 ```bash
 ./ns3 configure --enable-examples --enable-tests -- -DExaTN_DIR=$HOME/.exatn-gpu
 ./ns3 build
 ```
 
-## 3. Run
+### 3. Run
 
 ```bash
 export OMP_NUM_THREADS=1
@@ -96,7 +181,7 @@ when the program ends:
  Number of Flops processed    :      0.00000000000000D+00
 ```
 
-## What to expect
+### What to expect
 
 Measured on one RTX 4090 against one CPU core of the same server, with every
 contraction sent to the GPU. The results are identical in every case.
@@ -121,7 +206,7 @@ A GPU pays off when single contractions are large. The product of two complex
 gap). A simulation reaches this size when single tensors have more than about
 twenty qubit legs, far beyond the protocols of this module.
 
-## Limits
+### Limits
 
 - ExaTN supports NVIDIA GPUs only and has had no commits since 2023.
 - All GPU work goes through TAL-SH, the library inside ExaTN. Its settings

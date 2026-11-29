@@ -33,6 +33,72 @@ if(NOT ExaTN_FOUND)
 endif()
 
 include_directories(SYSTEM ${EXATN_INCLUDE_DIRS} ${EXATN_INCLUDE_ROOT})
+
+# Optional: cuTensorNet, a library of NVIDIA cuQuantum, for the backend
+# ns3::CuTensorNetBackend, which contracts tensor networks on a GPU. Tell CMake
+# where cuQuantum is installed with
+#
+#   ./ns3 configure -- -DCUTENSORNET_ROOT=/path/to/cuquantum
+#
+# or with the environment variable CUTENSORNET_ROOT. cuTENSOR is looked for in
+# the same directory unless CUTENSOR_ROOT names another one, and the CUDA
+# toolkit where CMake finds it (CUDAToolkit_ROOT). Without cuTensorNet the
+# module builds as usual, and the backend stops with a message if it is chosen.
+set(quantum_gpu_libraries)
+foreach(root CUTENSORNET_ROOT CUTENSOR_ROOT)
+  if(NOT ${root} AND DEFINED ENV{${root}})
+    set(${root} "$ENV{${root}}")
+  endif()
+endforeach()
+if(CUTENSORNET_ROOT)
+  if(NOT CUTENSOR_ROOT)
+    set(CUTENSOR_ROOT "${CUTENSORNET_ROOT}")
+  endif()
+  find_package(CUDAToolkit QUIET)
+  find_path(
+    quantum_cutensornet_include cutensornet.h
+    HINTS "${CUTENSORNET_ROOT}/include"
+    NO_DEFAULT_PATH
+  )
+  find_library(
+    quantum_cutensornet_library cutensornet
+    HINTS "${CUTENSORNET_ROOT}/lib" "${CUTENSORNET_ROOT}/lib64"
+    NO_DEFAULT_PATH
+  )
+  find_library(
+    quantum_cutensor_library cutensor
+    HINTS "${CUTENSOR_ROOT}/lib/${CUDAToolkit_VERSION_MAJOR}" "${CUTENSOR_ROOT}/lib"
+          "${CUTENSOR_ROOT}/lib64"
+    NO_DEFAULT_PATH
+  )
+  if(CUDAToolkit_FOUND
+     AND quantum_cutensornet_include
+     AND quantum_cutensornet_library
+     AND quantum_cutensor_library
+  )
+    message(STATUS "contrib/quantum: cuTensorNet found in ${CUTENSORNET_ROOT}")
+    # cuTensorNet loads cuTENSOR by name, so the module must name it as well.
+    set(quantum_gpu_libraries
+        "${quantum_cutensornet_library}" -Wl,--no-as-needed "${quantum_cutensor_library}"
+        -Wl,--as-needed CUDA::cudart
+    )
+    set(quantum_gpu_options "-isystem${quantum_cutensornet_include}")
+    foreach(directory ${CUDAToolkit_INCLUDE_DIRS})
+      list(APPEND quantum_gpu_options "-isystem${directory}")
+    endforeach()
+    set_source_files_properties(
+      model/cu-tensor-net-backend.cc
+      PROPERTIES COMPILE_DEFINITIONS QUANTUM_HAVE_CUTENSORNET
+                 COMPILE_OPTIONS "${quantum_gpu_options}"
+                 SKIP_PRECOMPILE_HEADERS ON
+    )
+  else()
+    message(
+      ${HIGHLIGHTED_STATUS}
+      "contrib/quantum: cuTensorNet, cuTENSOR or the CUDA toolkit was not found (CUTENSORNET_ROOT is ${CUTENSORNET_ROOT}); ns3::CuTensorNetBackend is disabled"
+    )
+  endif()
+endif()
 set_source_files_properties(
   model/tensor-network-backend.cc
   PROPERTIES COMPILE_OPTIONS "${quantum_exatn_flags}"
@@ -53,6 +119,7 @@ build_lib(
                helper/teleportation-adapted-helper.cc
                helper/teleportation-chain-adapted-helper.cc
                helper/teleportation-helper.cc
+               model/cu-tensor-net-backend.cc
                model/distillation-destination-application.cc
                model/distillation-nested-adapted-application.cc
                model/distillation-nested-destination-application.cc
@@ -94,6 +161,7 @@ build_lib(
                helper/teleportation-adapted-helper.h
                helper/teleportation-chain-adapted-helper.h
                helper/teleportation-helper.h
+               model/cu-tensor-net-backend.h
                model/distillation-destination-application.h
                model/distillation-nested-adapted-application.h
                model/distillation-nested-destination-application.h
@@ -125,5 +193,6 @@ build_lib(
                model/tensor-network-backend.h
   LIBRARIES_TO_LINK ${libinternet}
                     exatn::exatn
+                    ${quantum_gpu_libraries}
   TEST_SOURCES test/quantum-test-suite.cc
 )

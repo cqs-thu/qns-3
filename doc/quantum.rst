@@ -32,6 +32,9 @@ Scope and Limitations
   the stabilizer backend does not use ExaTN.
 * The stabilizer backend takes Clifford gates, stabilizer states and Pauli
   noise only. It stops with a message when it is given anything else.
+* The backend that contracts with cuTensorNet needs NVIDIA cuQuantum, which is
+  not part of |ns3|, and an NVIDIA GPU. It is compiled into every build but
+  stops with a message when it is chosen in a build without cuQuantum.
 * All noise is Pauli noise on single qubits: dephasing in memories and gates,
   depolarization or bit flips on quantum channels.
 * A quantum channel links exactly two nodes and has a fixed delay. There is no
@@ -199,9 +202,9 @@ Backends
 
 A ``QuantumBackend`` stores the quantum state and carries out the operations.
 ``QuantumPhyEntity`` creates the backend named by its attribute
-``BackendType`` and is its only user. The two backends give the same results
-wherever both apply; the tests run the same network protocols with noise on
-both and compare the density matrices.
+``BackendType`` and is its only user. The backends give the same results
+wherever more than one applies; the tests run the same network protocols with
+noise on them and compare the density matrices.
 
 Tensor network backend
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -217,6 +220,32 @@ of creation and two greedy orders, counts the multiplications that each one
 needs, and gives the cheapest to ExaTN. Finding the order takes milliseconds.
 The optimizers of ExaTN ("greed", "metis" and others) remain available by
 name, but their search takes minutes on a network of a thousand tensors.
+
+cuTensorNet backend
+~~~~~~~~~~~~~~~~~~~
+
+``CuTensorNetBackend`` is a second tensor network backend. It takes the same
+states, gates and noise as ``TensorNetworkBackend`` and contracts with
+cuTensorNet, a library of NVIDIA cuQuantum, on a GPU. A simulation chooses
+between the two with ``BackendType``. Apart from the library, it differs in
+three ways:
+
+* **Blocks.** The network is kept in blocks, one per group of qubits that may
+  be entangled, as in the stabilizer backend. A query contracts the block of
+  the qubits it asks about, not the network of all qubits.
+* **Dense blocks.** After a query, a block of at most ``MaxDenseQubits``
+  qubits (8 by default) is replaced by the one tensor that the contraction
+  gave. The operations of the past are then not contracted again, and a
+  later query on the block is a sum over that tensor. A larger block stays a
+  network, and every query on it is a contraction on the GPU.
+* **Contraction order.** The module finds the order with a greedy search and
+  hands it to cuTensorNet. The search of cuTensorNet itself is made for large
+  networks; for a network of forty small tensors it takes 20 ms, against 3 ms
+  for the whole contraction with a given order.
+
+The backend uses the first GPU that the process sees; the environment variable
+``CUDA_VISIBLE_DEVICES`` chooses it. The states must be normalized, because a
+query assumes that a block it does not touch has trace one.
 
 Stabilizer backend
 ~~~~~~~~~~~~~~~~~~
@@ -305,8 +334,8 @@ Attributes
 
 * ``QuantumPhyEntity``: ``BackendType``, ``DefaultMemoryErrorModel``,
   ``DefaultGateErrorModel``, ``DefaultChannelErrorModel``.
-* ``TensorNetworkBackend``: ``Optimizer``. ``StabilizerBackend``:
-  ``MaxExactGenerators``.
+* ``TensorNetworkBackend``: ``Optimizer``. ``CuTensorNetBackend``:
+  ``MaxDenseQubits``. ``StabilizerBackend``: ``MaxExactGenerators``.
 * ``QuantumChannel``: ``Delay``, ``ErrorModel``.
 * ``QuantumNode``: ``MemoryErrorModel``, ``GateErrorModel``, and ``Owner``,
   which is set by the constructor and can only be read, as is ``Name`` of
@@ -359,7 +388,9 @@ exact variants against the sampled ones and against closed formulas. It runs
 network scenarios with
 all noise on both backends and compares the density matrices: teleportation,
 a repeater chain, a repeater that purifies before it swaps, and a star
-network that shares a GHZ state.
+network that shares a GHZ state. In a build with cuTensorNet, on a machine
+with a GPU, the same scenarios and the exact nested distillation are also run
+on the cuTensorNet backend and compared with the tensor network backend.
 
 Validation
 ----------

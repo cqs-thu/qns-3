@@ -7,6 +7,8 @@
 #include "ns3/address.h"
 #include "ns3/application-container.h"
 #include "ns3/attribute-container.h"
+#include "ns3/config.h"
+#include "ns3/cu-tensor-net-backend.h"
 #include "ns3/distillation-nested-adapted-application.h"
 #include "ns3/distillation-nested-adapted-helper.h"
 #include "ns3/distillation-nested-destination-application.h"
@@ -93,6 +95,9 @@ const std::string TENSOR_NETWORK = "ns3::TensorNetworkBackend";
 
 /// TypeId name of the backend for stabilizer states.
 const std::string STABILIZER = "ns3::StabilizerBackend";
+
+/// TypeId name of the tensor network backend that contracts with cuTensorNet.
+const std::string CU_TENSOR_NET = "ns3::CuTensorNetBackend";
 
 /// The state to teleport in the tests; its amplitudes are not real on purpose.
 const QuantumTensorData TEST_STATE{{std::sqrt(5.0 / 7.0), 0.0}, {0.0, std::sqrt(2.0 / 7.0)}};
@@ -625,6 +630,9 @@ class TeleportationTestCase : public TestCase
     }
 
   private:
+    /// The scenarios are run on the cuTensorNet backend as well.
+    friend class CuTensorNetBackendTestCase;
+
     /**
      * Teleport the test state from Owner0 to Owner1.
      *
@@ -991,6 +999,9 @@ class DistillationTestCase : public TestCase
     }
 
   private:
+    /// The scenarios are run on the cuTensorNet backend as well.
+    friend class CuTensorNetBackendTestCase;
+
     /// Fidelity of each Bell pair before distillation.
     static constexpr double EPR_FIDELITY{0.9};
 
@@ -1041,11 +1052,12 @@ class DistillationTestCase : public TestCase
      * Run the exact nested distillation.
      *
      * @param nPairs Number of pairs to start from.
+     * @param backend TypeId name of the backend.
      * @return The results read when the application finished.
      */
-    static ExactResult RunExact(uint32_t nPairs)
+    static ExactResult RunExact(uint32_t nPairs, const std::string& backend = TENSOR_NETWORK)
     {
-        TestNetwork network(2, TestNetwork::Noise::CHANNEL_ONLY);
+        TestNetwork network(2, TestNetwork::Noise::CHANNEL_ONLY, backend);
         network.Link(0, 1, EPR_FIDELITY);
         DistillationNestedAdaptedHelper helper(network.qphyent, "Owner0", "Owner1");
         helper.SetAttribute("SrcQubits",
@@ -1154,6 +1166,9 @@ class BackendAgreementTestCase : public TestCase
     }
 
   private:
+    /// The scenarios are run on the cuTensorNet backend as well.
+    friend class CuTensorNetBackendTestCase;
+
     /// What the star network scenario yields.
     struct StarResult
     {
@@ -1376,6 +1391,9 @@ class StabilizerBackendTestCase : public TestCase
     }
 
   private:
+    /// The scenarios are run on the cuTensorNet backend as well.
+    friend class CuTensorNetBackendTestCase;
+
     /**
      * Swap entanglement along a chain of Werner pairs: every repeater makes a
      * Bell measurement and the far end of the next pair is corrected.
@@ -1680,6 +1698,161 @@ class QuantumChannelTestCase : public TestCase
 
 /**
  * @ingroup quantum-tests
+ * Test the backend that contracts with cuTensorNet against the tensor network
+ * backend, on the network scenarios of the other test cases. The test case is
+ * only run where the backend can be: in a build with cuTensorNet, on a machine
+ * with a GPU.
+ */
+class CuTensorNetBackendTestCase : public TestCase
+{
+  public:
+    CuTensorNetBackendTestCase()
+        : TestCase("cuTensorNet backend against the tensor network backend")
+    {
+    }
+
+  private:
+    /**
+     * Two users that share nothing and a pair, driven at the backend: the
+     * state of independent qubits is the product of their states.
+     *
+     * @param backend The backend.
+     * @return The state of one user's qubit and one qubit of the pair, and
+     *         the probability that the other qubit of the pair is measured as 0
+     *         after a rotation.
+     */
+    static std::pair<QuantumTensorData, double> ReadIndependentQubits(Ptr<QuantumBackend> backend)
+    {
+        const std::string simulator = QuantumPhyEntity::SIMULATOR_OWNER;
+        backend->GenerateQubitsPure(simulator, TEST_STATE, {"alone"});
+        backend->GenerateQubitsMixed(simulator, MakeWernerState(0.8), {"left", "right"});
+        backend->ApplyGate(simulator, QuantumGate::HADAMARD, {}, {"right"});
+        backend->ApplyGate(simulator, QuantumGate::PAULI_Y, {}, {"alone"});
+        QuantumTensorData state = backend->PeekDensityMatrix(simulator, {"left", "alone"});
+        const double probability = backend->Measure(simulator, "right", 0.99).distribution[0];
+        return {state, probability};
+    }
+
+    void DoRun() override
+    {
+        // Teleportation of a state that is no stabilizer state, under all noise.
+        using Variant = TeleportationTestCase::Variant;
+        for (auto variant : {Variant::SAMPLED, Variant::ADAPT, Variant::ADAPT_CHAIN})
+        {
+            NS_TEST_EXPECT_MSG_LT(
+                Distance(TeleportationTestCase::Teleport(variant,
+                                                         TestNetwork::Noise::DEFAULT,
+                                                         CU_TENSOR_NET),
+                         TeleportationTestCase::Teleport(variant,
+                                                         TestNetwork::Noise::DEFAULT,
+                                                         TENSOR_NETWORK)),
+                TOLERANCE,
+                "teleportation: the two tensor network backends agree");
+        }
+
+        // A star network that shares a GHZ state, and a user that leaves.
+        const auto exactStar =
+            BackendAgreementTestCase::ShareGhzState(TENSOR_NETWORK, TestNetwork::Noise::DEFAULT);
+        const auto star =
+            BackendAgreementTestCase::ShareGhzState(CU_TENSOR_NET, TestNetwork::Noise::DEFAULT);
+        NS_TEST_EXPECT_MSG_LT(Distance(star.threeUsers, exactStar.threeUsers),
+                              TOLERANCE,
+                              "star network: the backends agree on the state of three users");
+        NS_TEST_EXPECT_MSG_LT(Distance(star.twoUsers, exactStar.twoUsers),
+                              TOLERANCE,
+                              "star network: the backends agree after a user left");
+
+        // A repeater that purifies its links and then swaps.
+        const auto exactRepeater = BackendAgreementTestCase::PurifyThenSwap(TENSOR_NETWORK);
+        const auto repeater = BackendAgreementTestCase::PurifyThenSwap(CU_TENSOR_NET);
+        NS_TEST_EXPECT_MSG_EQ(repeater.firstLinkKept,
+                              exactRepeater.firstLinkKept,
+                              "repeater: the same verdict on the first link");
+        NS_TEST_EXPECT_MSG_EQ(repeater.lastLinkKept,
+                              exactRepeater.lastLinkKept,
+                              "repeater: the same verdict on the second link");
+        NS_TEST_EXPECT_MSG_LT(Distance(repeater.pair, exactRepeater.pair),
+                              TOLERANCE,
+                              "repeater: the backends agree on the end-to-end pair");
+
+        // Exact nested distillation, which needs Toffoli gates.
+        const auto exactDistillation = DistillationTestCase::RunExact(4, TENSOR_NETWORK);
+        const auto distillation = DistillationTestCase::RunExact(4, CU_TENSOR_NET);
+        NS_TEST_EXPECT_MSG_EQ(distillation.nFinished, 1, "the distillation finishes");
+        NS_TEST_EXPECT_MSG_EQ_TOL(distillation.successProbability,
+                                  exactDistillation.successProbability,
+                                  TOLERANCE,
+                                  "distillation: the backends agree on the success probability");
+        NS_TEST_EXPECT_MSG_EQ_TOL(distillation.fidelity,
+                                  exactDistillation.fidelity,
+                                  TOLERANCE,
+                                  "distillation: the backends agree on the fidelity");
+
+        // Qubits of different blocks.
+        const auto exactIndependent = ReadIndependentQubits(CreateObject<TensorNetworkBackend>());
+        const auto independent = ReadIndependentQubits(CreateObject<CuTensorNetBackend>());
+        NS_TEST_EXPECT_MSG_LT(Distance(independent.first, exactIndependent.first),
+                              TOLERANCE,
+                              "the backends agree on the state of independent qubits");
+        NS_TEST_EXPECT_MSG_EQ_TOL(independent.second,
+                                  exactIndependent.second,
+                                  TOLERANCE,
+                                  "the backends agree on a probability");
+
+        // The same with every block kept as a network, as a block that is too
+        // large for one tensor is: each query then contracts on the GPU.
+        Config::SetDefault("ns3::CuTensorNetBackend::MaxDenseQubits", UintegerValue(0));
+        for (auto variant : {Variant::SAMPLED, Variant::ADAPT, Variant::ADAPT_CHAIN})
+        {
+            NS_TEST_EXPECT_MSG_LT(
+                Distance(TeleportationTestCase::Teleport(variant,
+                                                         TestNetwork::Noise::DEFAULT,
+                                                         CU_TENSOR_NET),
+                         TeleportationTestCase::Teleport(variant,
+                                                         TestNetwork::Noise::DEFAULT,
+                                                         TENSOR_NETWORK)),
+                TOLERANCE,
+                "teleportation: the backends agree when blocks stay networks");
+        }
+        const auto starNetwork =
+            BackendAgreementTestCase::ShareGhzState(CU_TENSOR_NET, TestNetwork::Noise::DEFAULT);
+        NS_TEST_EXPECT_MSG_LT(Distance(starNetwork.threeUsers, exactStar.threeUsers),
+                              TOLERANCE,
+                              "star network: the backends agree when blocks stay networks");
+        NS_TEST_EXPECT_MSG_LT(Distance(starNetwork.twoUsers, exactStar.twoUsers),
+                              TOLERANCE,
+                              "star network: the same after a user left");
+        const auto networkIndependent = ReadIndependentQubits(CreateObject<CuTensorNetBackend>());
+        NS_TEST_EXPECT_MSG_LT(Distance(networkIndependent.first, exactIndependent.first),
+                              TOLERANCE,
+                              "independent qubits: the backends agree when blocks stay networks");
+        NS_TEST_EXPECT_MSG_EQ_TOL(networkIndependent.second,
+                                  exactIndependent.second,
+                                  TOLERANCE,
+                                  "a probability: the backends agree when blocks stay networks");
+        Config::SetDefault("ns3::CuTensorNetBackend::MaxDenseQubits", UintegerValue(8));
+
+        // A long repeater chain, driven at the backend: the state stays in
+        // small blocks, so the chain is cheap and leaves one tensor.
+        const uint32_t nPairs = 300;
+        const double fidelity = 0.999;
+        Ptr<UniformRandomVariable> random = CreateObject<UniformRandomVariable>();
+        random->SetStream(12);
+        Ptr<CuTensorNetBackend> backend = CreateObject<CuTensorNetBackend>();
+        const auto ends =
+            StabilizerBackendTestCase::SwapAlongChain(backend, random, "", nPairs, fidelity);
+        NS_TEST_EXPECT_MSG_EQ_TOL(backend->CalculateFidelity(ends),
+                                  SwappedFidelity(fidelity, nPairs),
+                                  TOLERANCE,
+                                  "swapping along 300 pairs matches the closed formula");
+        backend->Compact();
+        NS_TEST_EXPECT_MSG_EQ(backend->GetNTensors(), 1, "the chain ends as one tensor");
+        NS_TEST_EXPECT_MSG_GT(backend->GetNContractions(), 0, "the GPU has contracted");
+    }
+};
+
+/**
+ * @ingroup quantum-tests
  * Test suite of the quantum module.
  */
 class QuantumTestSuite : public TestSuite
@@ -1699,6 +1872,11 @@ class QuantumTestSuite : public TestSuite
         AddTestCase(new DistillationTestCase, TestCase::Duration::QUICK);
         AddTestCase(new BackendAgreementTestCase, TestCase::Duration::QUICK);
         AddTestCase(new StabilizerBackendTestCase, TestCase::Duration::QUICK);
+        if (CuTensorNetBackend::IsAvailable())
+        {
+            AddTestCase(new EntanglementSwappingTestCase(CU_TENSOR_NET), TestCase::Duration::QUICK);
+            AddTestCase(new CuTensorNetBackendTestCase, TestCase::Duration::QUICK);
+        }
     }
 };
 

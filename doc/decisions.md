@@ -32,8 +32,9 @@ owner holds the qubits.
 
 `QuantumBackend` is the interface to the stored quantum state. The entity
 `QuantumPhyEntity` is its only user, and scripts and applications talk to the
-entity. Only `model/tensor-network-backend.cc` includes ExaTN. See decisions
-18 to 21 for the backends.
+entity. Only `model/tensor-network-backend.cc` includes ExaTN, and only
+`model/cu-tensor-net-backend.cc` includes cuTensorNet. See decisions 18 to 21
+and 32 for the backends.
 
 - Why: a backend can be added or replaced without touching the protocols.
   ExaTN headers also define macros and compiler flags that break ns-3
@@ -194,9 +195,8 @@ is not faster, because the tensors are far too small.
 
 - Why patches and not a fork of ExaTN: the changes are five lines, and a fork
   would be one more repository to keep.
-- Planned for a later change: cuTensorNet (NVIDIA cuQuantum) as the backend,
-  behind the interface of decision 3. It runs on NVIDIA GPUs only, so a CPU
-  engine is needed next to it.
+- cuTensorNet (NVIDIA cuQuantum) is now a second tensor network backend next
+  to ExaTN, not a replacement; see decision 32.
 
 ## Backends
 
@@ -418,6 +418,48 @@ owner holds the qubits.
 - Helpers take owner names: `TeleportationSourceHelper(qphyent, "Alice",
   "Bob")`.
 
+## A second tensor network backend
+
+### 32. cuTensorNet is added next to ExaTN, and a simulation chooses
+
+`CuTensorNetBackend` takes the same states, gates and noise as
+`TensorNetworkBackend` and contracts with cuTensorNet on a GPU. ExaTN is not
+replaced. A simulation chooses between the two as between any backends, with
+`--ns3::QuantumPhyEntity::BackendType=ns3::CuTensorNetBackend` or
+`QuantumNetStackHelper::SetBackend`.
+
+- Why a backend and not an option of `TensorNetworkBackend`: `BackendType` is
+  how a simulation already chooses how the state is stored, and the examples
+  need no change to use it.
+- The class is part of every build. cuQuantum is optional at configuration
+  (`-DCUTENSORNET_ROOT=...`); in a build without it, choosing the backend
+  stops with a message that says what to do. A build without a GPU therefore
+  still compiles the bookkeeping of the backend, and its tests are skipped
+  where no GPU is visible (`CuTensorNetBackend::IsAvailable`).
+- The module chooses the contraction order, as in decision 14, and hands it to
+  cuTensorNet. Measured with cuTensorNet 2.6 on an RTX 4090, a chain of 41
+  small tensors: 22 ms per contraction with cuTensorNet's own search, of which
+  the search is 18 ms, and 3 ms with our greedy order. cuTensorNet's search
+  is made for networks whose contraction takes seconds.
+- The network is kept in blocks, one per group of qubits that may be
+  entangled, and a query contracts its block only. A block of at most
+  `MaxDenseQubits` qubits is replaced by the tensor that the contraction gave.
+  Without this, every measurement would contract the whole history of the
+  network again, and each contraction costs a GPU call. This needs normalized
+  states: a block that a query does not touch is assumed to have trace one.
+- The network is our own structure (tensors with mode labels), which is what
+  cuTensorNet takes. `TensorNetworkBackend` keeps the network inside ExaTN's
+  classes and was left as it is: it is verified, and two independent
+  implementations that agree to 1e-9 on every network scenario check each
+  other.
+- What the GPU gives: nothing for the protocols of this module, whose tensors
+  are tiny; starting CUDA costs most of a second. The sampled chain of 64
+  nodes is eight times faster than on the ExaTN backend, but because of the
+  blocks, not because of the GPU.
+- Rejected: replacing ExaTN (the user asked for a choice, and cuTensorNet
+  runs on NVIDIA GPUs only); cuTensorNet's own path search (see above); a CPU
+  fallback inside this backend (the ExaTN backend is the CPU engine).
+
 ## Names
 
 ### 29. Constants live in the class or struct they belong to
@@ -456,4 +498,8 @@ its `README.md` says where to get them.
   fidelity (0.9, then 0.926, then 0.872).
 - A quantum channel never loses a qubit. Loss needs a decision on what the
   protocols do when a qubit does not arrive.
+- `TensorNetworkBackend` contracts the network of all qubits at every query.
+  The blocks and the label-based network of `CuTensorNetBackend` (decision
+  32) would serve it as well; ExaTN would then only compute, and a built-in
+  CPU contraction could make ExaTN optional.
 - The Doxygen comments have not been run through Doxygen.

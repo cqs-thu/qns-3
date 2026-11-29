@@ -265,6 +265,17 @@ the names of the log components.
   it applies Pauli noise exactly to a block with at most `MaxExactGenerators`
   generators, 12 by default, and samples it for a larger block. It has no
   external dependency. See `doc/quantum.rst`.
+- **A second tensor network backend**, `ns3::CuTensorNetBackend`, which
+  contracts with cuTensorNet of NVIDIA cuQuantum on a GPU. It takes the same
+  states, gates and noise as `ns3::TensorNetworkBackend`, which still uses
+  ExaTN; a simulation chooses with `BackendType`. It keeps the network in
+  blocks of entangled qubits, contracts only the block that a query asks
+  about, keeps a block of at most `MaxDenseQubits` qubits as one tensor, and
+  gives cuTensorNet a contraction order that the module finds itself. It is
+  compiled into every build and works when ns-3 is configured with
+  `-DCUTENSORNET_ROOT=/path/to/cuquantum` and a GPU is visible; otherwise
+  choosing it stops with a message. See `doc/gpu.md` for the steps and the
+  measurements.
 - Where both backends apply they give the same results. Times on one core:
 
   | Run | Tensor network | Stabilizer |
@@ -335,6 +346,8 @@ the names of the log components.
 - ExaTN is found through the CMake variable or environment variable
   `ExaTN_DIR`, default `$HOME/.exatn`. If ExaTN is not found, the module is
   skipped with a message and the rest of ns-3 builds.
+- cuTensorNet is optional and found through `CUTENSORNET_ROOT`, with
+  `CUTENSOR_ROOT` and `CUDAToolkit_ROOT` if cuTENSOR and CUDA are elsewhere.
 - The module depends on the `internet` module only; the examples also use
   `csma`.
 

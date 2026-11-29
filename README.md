@@ -30,6 +30,10 @@ Deng, Chris Z. Yao, Zhengfeng Ji and Mingsheng Ying.
   contracts the tensor networks. ExaTN needs a Fortran compiler and a BLAS and
   LAPACK library. MPI is optional and not used by qns-3.
 
+- Optional: [cuQuantum](https://developer.nvidia.com/cuquantum-sdk) of NVIDIA
+  with its library cuTensorNet, an NVIDIA GPU and the CUDA toolkit, for the
+  backend that contracts on a GPU. See "Backends".
+
 If ExaTN is not found, ns-3 still configures and builds, without this module.
 
 ## Installation
@@ -107,10 +111,12 @@ are tiny, so starting the threads costs far more than the contraction. On a
 
 ## Running on a GPU
 
-The module also runs on an NVIDIA GPU, with a GPU build of ExaTN and the two
-patches in `patches/`. The results are the same. For the protocols of this
-module it is slower than one CPU core, because the tensors are small.
-`doc/gpu.md` has the steps and the measurements.
+The module runs on an NVIDIA GPU in two ways: with the backend
+`ns3::CuTensorNetBackend`, which uses cuTensorNet (see "Backends"), or with a
+GPU build of ExaTN and the two patches in `patches/`. The results are the
+same as on the CPU. For the protocols of this module a GPU does not make a
+contraction faster, because the tensors are small. `doc/gpu.md` has the steps
+and the measurements.
 
 ## Examples
 
@@ -133,18 +139,20 @@ redistribute; `examples/netsquid-examples/README.md` says which.
 
 ## Backends
 
-A backend stores the quantum state. There are two, and a simulation chooses
+A backend stores the quantum state. There are three, and a simulation chooses
 one.
 
-| | `ns3::TensorNetworkBackend` | `ns3::StabilizerBackend` |
-| --- | --- | --- |
-| States | Any | Stabilizer states, and one of them under Pauli errors: basis states, Bell pairs, Werner pairs, GHZ states |
-| Gates | Any | Clifford gates: H, S, CNOT, CZ, SWAP, the Pauli gates, and any matrix that is one |
-| Noise | Any, exact | Pauli noise (dephasing, depolarizing): exact for small groups of entangled qubits, sampled for large ones |
-| Cost grows with | The size of the tensors | The size of the groups of entangled qubits, not the size of the network |
-| Use it for | Arbitrary states; exact protocols that need non-Clifford gates | Long repeater chains and large networks |
+| | `ns3::TensorNetworkBackend` | `ns3::CuTensorNetBackend` | `ns3::StabilizerBackend` |
+| --- | --- | --- | --- |
+| Stores | A tensor network, contracted by ExaTN | A tensor network, contracted by cuTensorNet on a GPU | Stabilizer states |
+| States | Any | Any | Stabilizer states, and one of them under Pauli errors: basis states, Bell pairs, Werner pairs, GHZ states |
+| Gates | Any | Any | Clifford gates: H, S, CNOT, CZ, SWAP, the Pauli gates, and any matrix that is one |
+| Noise | Any, exact | Any, exact | Pauli noise (dephasing, depolarizing): exact for small groups of entangled qubits, sampled for large ones |
+| Cost grows with | The size of the tensors of the whole network | The size of the tensors of one group of entangled qubits | The size of the groups of entangled qubits |
+| Needs | ExaTN | cuQuantum and an NVIDIA GPU | Nothing |
+| Use it for | Arbitrary states; exact protocols that need non-Clifford gates | The same, where a GPU is at hand | Long repeater chains and large networks |
 
-The tensor network backend is the default. To choose the other one:
+The tensor network backend with ExaTN is the default. To choose another one:
 
 ```bash
 ./ns3 run "entanglement-swap-example --nNodes=64 --ns3::QuantumPhyEntity::BackendType=ns3::StabilizerBackend"
@@ -157,6 +165,20 @@ Config::SetDefault("ns3::QuantumPhyEntity::BackendType",
                    TypeIdValue(StabilizerBackend::GetTypeId()));   // or for every network
 ```
 
+The two tensor network backends take the same input and give the same
+results. `ns3::CuTensorNetBackend` is part of every build but only works when
+ns-3 was configured with the location of cuQuantum:
+
+```bash
+./ns3 configure --enable-examples --enable-tests -- -DCUTENSORNET_ROOT=/path/to/cuquantum
+export CUDA_VISIBLE_DEVICES=0        # the GPU to use
+./ns3 run "entanglement-swap-example --nNodes=64 --ns3::QuantumPhyEntity::BackendType=ns3::CuTensorNetBackend"
+```
+
+If cuTENSOR or the CUDA toolkit are installed elsewhere, add
+`-DCUTENSOR_ROOT=...` and `-DCUDAToolkit_ROOT=...`. Without cuQuantum, choosing
+the backend stops the simulation with a message that says what is missing.
+
 When the stabilizer backend is given a state or a gate that it cannot hold,
 such as a Toffoli gate, it stops with a message that says so. It never
 approximates. Where both backends apply they give the same results: a chain of
@@ -165,11 +187,12 @@ backend and in 0.2 s on the stabilizer backend. Driven directly, without a
 classical network, the stabilizer backend swaps entanglement along a million
 Bell pairs in 14 s.
 
-`entanglement-swap-example`, `entanglement-swap-adapted-example`, `entanglement-swap-adapted-local-example`
-and `distillation-nested-example` run on both backends. The teleportation examples
-teleport a state that is not a stabilizer state, and
-`distillation-nested-adapted-example` uses Toffoli gates, so these need the tensor
-network backend.
+Every example runs on the two tensor network backends.
+`entanglement-swap-example`, `entanglement-swap-adapted-example`,
+`entanglement-swap-adapted-local-example` and `distillation-nested-example`
+also run on the stabilizer backend. The teleportation examples teleport a
+state that is not a stabilizer state, and `distillation-nested-adapted-example`
+uses Toffoli gates, so these need a tensor network backend.
 
 ## Writing a simulation
 
