@@ -63,64 +63,40 @@ void
 EntanglementSwapAdaptedLocalApplication::DoStartApplication()
 {
     NS_LOG_FUNCTION(this);
-    ScheduleNow(&EntanglementSwapAdaptedLocalApplication::EntanglementSwapping, this);
-}
-
-void
-EntanglementSwapAdaptedLocalApplication::EntanglementSwapping()
-{
-    NS_LOG_FUNCTION(this);
     NS_ABORT_MSG_UNLESS(m_qubitsFormer.size() == m_qubitsLatter.size() &&
                             m_qubitsFormer.size() >= 3,
                         "QubitsFormer and QubitsLatter must name the qubits of the same nodes, "
                         "at least three");
+    // Nothing crosses a channel and no message is sent, so the whole chain
+    // is one step.
     Ptr<QuantumPhyEntity> qphyent = GetQuantumPhyEntity();
+    const std::string simulator = QuantumPhyEntity::SIMULATOR_OWNER;
     const std::size_t nNodes = m_qubitsFormer.size();
     const QuantumTensorData pair = MakeWernerState(m_eprFidelity);
 
-    // Share a pair between two neighbors.
-    auto generatePair = [&](std::size_t rank) {
-        ScheduleNow(&QuantumPhyEntity::GenerateQubitsMixed,
-                    qphyent,
-                    QuantumPhyEntity::SIMULATOR_OWNER,
-                    pair,
-                    std::vector<std::string>{m_qubitsLatter[rank], m_qubitsFormer[rank + 1]});
-    };
-    // Apply a noiseless gate.
-    auto applyGate = [&](const std::string& gate, const std::vector<std::string>& qubits) {
-        ScheduleNow(&QuantumPhyEntity::ApplyGate,
-                    qphyent,
-                    QuantumPhyEntity::SIMULATOR_OWNER,
-                    gate,
-                    QuantumTensorData{},
-                    qubits);
-    };
-    auto traceOut = [&](const std::string& qubit) {
-        ScheduleNow(&QuantumPhyEntity::PartialTrace, qphyent, std::vector<std::string>{qubit});
-    };
-
-    generatePair(0);
-    generatePair(1);
-    // Rotate the two qubits of node 1 into the Bell basis; they are its flags.
-    applyGate(QuantumGate::CNOT, {m_qubitsLatter[1], m_qubitsFormer[1]});
-    applyGate(QuantumGate::HADAMARD, {m_qubitsFormer[1]});
+    // Node 0 and node 1 share a pair, and so do node 1 and node 2. Rotate the
+    // two qubits of node 1 into the Bell basis; they are its flags.
+    qphyent->GenerateQubitsMixed(simulator, pair, {m_qubitsLatter[0], m_qubitsFormer[1]});
+    qphyent->GenerateQubitsMixed(simulator, pair, {m_qubitsLatter[1], m_qubitsFormer[2]});
+    qphyent->ApplyGate(simulator, QuantumGate::CNOT, {}, {m_qubitsLatter[1], m_qubitsFormer[1]});
+    qphyent->ApplyGate(simulator, QuantumGate::HADAMARD, {}, {m_qubitsFormer[1]});
 
     for (std::size_t rank = 2; rank + 1 < nNodes; ++rank)
     {
-        generatePair(rank);
         const std::string former = m_qubitsFormer[rank];
         const std::string latter = m_qubitsLatter[rank];
-        applyGate(QuantumGate::CNOT, {latter, former});
-        applyGate(QuantumGate::HADAMARD, {former});
+        qphyent->GenerateQubitsMixed(simulator, pair, {latter, m_qubitsFormer[rank + 1]});
+        qphyent->ApplyGate(simulator, QuantumGate::CNOT, {}, {latter, former});
+        qphyent->ApplyGate(simulator, QuantumGate::HADAMARD, {}, {former});
 
         // Fold the flags of the previous node into the flags of this node,
         // then discard the qubits of the previous node.
         const std::string formerPred = m_qubitsFormer[rank - 1];
         const std::string latterPred = m_qubitsLatter[rank - 1];
-        applyGate(QuantumGate::CNOT, {latter, latterPred});
-        traceOut(latterPred);
-        applyGate(QuantumGate::CNOT, {former, formerPred});
-        traceOut(formerPred);
+        qphyent->ApplyGate(simulator, QuantumGate::CNOT, {}, {latter, latterPred});
+        qphyent->PartialTrace({latterPred});
+        qphyent->ApplyGate(simulator, QuantumGate::CNOT, {}, {former, formerPred});
+        qphyent->PartialTrace({formerPred});
     }
 
     // The corrections of the last node, controlled by the flags of the last repeater.
@@ -128,27 +104,24 @@ EntanglementSwapAdaptedLocalApplication::EntanglementSwapping()
     const std::string lastQubit = m_qubitsFormer[nNodes - 1];
     const std::string flagX = m_qubitsLatter[nNodes - 2];
     const std::string flagZ = m_qubitsFormer[nNodes - 2];
-    ScheduleNow(&QuantumPhyEntity::ApplyControlledOperation,
-                qphyent,
-                owner,
-                QuantumGate::PAULI_X,
-                QuantumGate::CNOT,
-                QuantumTensorData{},
-                std::vector<std::string>{flagX},
-                std::vector<std::string>{lastQubit});
-    traceOut(flagX);
-    ScheduleNow(&QuantumPhyEntity::ApplyControlledOperation,
-                qphyent,
-                owner,
-                QuantumGate::PAULI_Z,
-                QuantumGate::CZ,
-                QuantumTensorData{},
-                std::vector<std::string>{flagZ},
-                std::vector<std::string>{lastQubit});
-    traceOut(flagZ);
+    qphyent->ApplyControlledOperation(owner,
+                                      QuantumGate::PAULI_X,
+                                      QuantumGate::CNOT,
+                                      {},
+                                      {flagX},
+                                      {lastQubit});
+    qphyent->PartialTrace({flagX});
+    qphyent->ApplyControlledOperation(owner,
+                                      QuantumGate::PAULI_Z,
+                                      QuantumGate::CZ,
+                                      {},
+                                      {flagZ},
+                                      {lastQubit});
+    qphyent->PartialTrace({flagZ});
 
-    ScheduleNow(&QuantumPhyEntity::Compact, qphyent);
-    ScheduleNow(&EntanglementSwapAdaptedLocalApplication::NotifyFinished, this);
+    // Simplify the state so that reading the result is cheap.
+    qphyent->Compact();
+    NotifyFinished();
 }
 
 } // namespace ns3

@@ -43,10 +43,9 @@ class QuantumMemory : public Object
     /**
      * Remove a qubit.
      *
-     * @param qubit Name of the qubit.
-     * @return True if the qubit was in the memory.
+     * @param qubit Name of the qubit; it must be in the memory.
      */
-    bool RemoveQubit(const std::string& qubit);
+    void RemoveQubit(const std::string& qubit);
 
     /**
      * Get the number of qubits.

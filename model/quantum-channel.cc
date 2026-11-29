@@ -79,7 +79,6 @@ QuantumChannel::TransmitStart(const std::string& qubit,
 {
     NS_LOG_FUNCTION(this << qubit << packet << src);
     Ptr<QuantumNetDevice> dst = GetPeer(PeekPointer(src));
-    NS_ABORT_MSG_UNLESS(dst, "The quantum channel has no device at the other end");
     Simulator::ScheduleWithContext(dst->GetNode()->GetId(),
                                    m_delay,
                                    &QuantumNetDevice::ReceiveQubit,

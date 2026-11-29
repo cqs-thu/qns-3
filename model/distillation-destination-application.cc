@@ -38,15 +38,9 @@ DistillationDestinationApplication::GetTypeId()
 }
 
 bool
-DistillationDestinationApplication::IsDone() const
-{
-    return m_done;
-}
-
-bool
 DistillationDestinationApplication::IsSuccessful() const
 {
-    return m_done && m_win;
+    return IsFinished() && m_win;
 }
 
 void
@@ -75,7 +69,6 @@ DistillationDestinationApplication::MeasureAndReply(bool outcomeAlice, const Add
     qphyent->ApplyGate(owner, QuantumGate::CNOT, {}, {m_qubits.second, m_qubits.first});
     const bool outcomeBob = qphyent->Measure(owner, m_qubits.second).outcome == 1;
 
-    m_done = true;
     m_win = outcomeAlice == outcomeBob;
     SendMessageTo(QuantumProtocolHeader({m_win}), from);
     NotifyFinished();

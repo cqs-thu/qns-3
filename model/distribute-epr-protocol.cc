@@ -13,22 +13,49 @@
 #include "quantum-protocol-header.h"
 
 #include "ns3/abort.h"
+#include "ns3/inet-socket-address.h"
+#include "ns3/inet6-socket-address.h"
 #include "ns3/log.h"
 #include "ns3/node.h"
 #include "ns3/packet.h"
 #include "ns3/simulator.h"
 #include "ns3/tag.h"
 
-#include <algorithm>
-
 namespace ns3
 {
 
 NS_LOG_COMPONENT_DEFINE("DistributeEprProtocol");
 
+namespace
+{
+
+/**
+ * Get the port of a socket address.
+ *
+ * @param address An InetSocketAddress or an Inet6SocketAddress.
+ * @return The port.
+ */
+uint16_t
+GetPort(const Address& address)
+{
+    if (InetSocketAddress::IsMatchingType(address))
+    {
+        return InetSocketAddress::ConvertFrom(address).GetPort();
+    }
+    NS_ABORT_MSG_UNLESS(Inet6SocketAddress::IsMatchingType(address),
+                        "The address of an application that is to receive a qubit is not an IP "
+                        "address with a port. Check the Remote attribute of the application "
+                        "that distributes the pair, and the Local attribute of the one that "
+                        "receives");
+    return Inet6SocketAddress::ConvertFrom(address).GetPort();
+}
+
+} // namespace
+
 /**
  * @ingroup quantum
- * Packet tag that marks the packets of DistributeEprProtocol.
+ * Packet tag that marks the packets of DistributeEprProtocol and names the
+ * application that the qubit is for.
  *
  * A quantum device carries the qubits of every user of the node. The tag
  * tells the protocol which packets are its own, so that it does not read a
@@ -37,6 +64,23 @@ NS_LOG_COMPONENT_DEFINE("DistributeEprProtocol");
 class DistributeEprTag : public Tag
 {
   public:
+    DistributeEprTag() = default;
+
+    /**
+     * Constructor.
+     *
+     * @param port Port on which the application that the qubit is for
+     *             receives; 0 if the qubit is for no application.
+     */
+    explicit DistributeEprTag(uint16_t port);
+
+    /**
+     * Get the port of the application that the qubit is for.
+     *
+     * @return The port; 0 if the qubit is for no application.
+     */
+    uint16_t GetPort() const;
+
     /**
      * Get the type ID.
      * @return The object TypeId.
@@ -49,8 +93,7 @@ class DistributeEprTag : public Tag
     void Print(std::ostream& os) const override;
 
   private:
-    /// The tag carries one byte: the version of the packet format.
-    static constexpr uint8_t VERSION{1};
+    uint16_t m_port{0}; //!< Port of the receiving application, or 0
 };
 
 NS_OBJECT_ENSURE_REGISTERED(DistributeEprTag);
@@ -71,30 +114,39 @@ DistributeEprTag::GetInstanceTypeId() const
     return GetTypeId();
 }
 
+DistributeEprTag::DistributeEprTag(uint16_t port)
+    : m_port(port)
+{
+}
+
+uint16_t
+DistributeEprTag::GetPort() const
+{
+    return m_port;
+}
+
 uint32_t
 DistributeEprTag::GetSerializedSize() const
 {
-    return 1;
+    return 2;
 }
 
 void
 DistributeEprTag::Serialize(TagBuffer i) const
 {
-    i.WriteU8(VERSION);
+    i.WriteU16(m_port);
 }
 
 void
 DistributeEprTag::Deserialize(TagBuffer i)
 {
-    const uint8_t version = i.ReadU8();
-    NS_ABORT_MSG_IF(version != VERSION,
-                    "A DistributeEprTag of version " << +version << " cannot be read");
+    m_port = i.ReadU16();
 }
 
 void
 DistributeEprTag::Print(std::ostream& os) const
 {
-    os << "DistributeEpr version " << +VERSION;
+    os << "DistributeEpr port " << m_port;
 }
 
 NS_OBJECT_ENSURE_REGISTERED(DistributeEprProtocol);
@@ -129,11 +181,20 @@ DistributeEprProtocol::~DistributeEprProtocol()
 }
 
 void
-DistributeEprProtocol::DoInitialize()
+DistributeEprProtocol::NotifyNewAggregate()
 {
     NS_LOG_FUNCTION(this);
-    ListenToDevices();
-    Object::DoInitialize();
+    if (!m_node)
+    {
+        m_node = GetObject<Node>();
+        if (m_node)
+        {
+            // The node reports the devices it has now and those it gets later.
+            m_node->RegisterDeviceAdditionListener(
+                MakeCallback(&DistributeEprProtocol::NotifyDeviceAdded, this));
+        }
+    }
+    Object::NotifyNewAggregate();
 }
 
 void
@@ -147,25 +208,24 @@ DistributeEprProtocol::DoDispose()
             MakeCallback(&DistributeEprProtocol::ReceiveQubit, this, device));
     }
     m_devices.clear();
+    m_applications.clear();
+    m_node = nullptr;
     Object::DoDispose();
 }
 
 void
-DistributeEprProtocol::ListenToDevices()
+DistributeEprProtocol::NotifyDeviceAdded(Ptr<NetDevice> device)
 {
-    Ptr<Node> node = GetObject<Node>();
-    for (uint32_t i = 0; node && i < node->GetNDevices(); ++i)
+    NS_LOG_FUNCTION(this << device);
+    Ptr<QuantumNetDevice> quantumDevice = DynamicCast<QuantumNetDevice>(device);
+    if (quantumDevice)
     {
-        Ptr<QuantumNetDevice> device = DynamicCast<QuantumNetDevice>(node->GetDevice(i));
-        if (device && std::find(m_devices.begin(), m_devices.end(), device) == m_devices.end())
-        {
-            // A trace source takes any number of sinks, so the receive
-            // callback of the device stays free for the simulation.
-            device->TraceConnectWithoutContext(
-                "Rx",
-                MakeCallback(&DistributeEprProtocol::ReceiveQubit, this, device));
-            m_devices.push_back(device);
-        }
+        // A trace source takes any number of sinks, so the receive callback
+        // of the device stays free for the simulation.
+        quantumDevice->TraceConnectWithoutContext(
+            "Rx",
+            MakeCallback(&DistributeEprProtocol::ReceiveQubit, this, quantumDevice));
+        m_devices.push_back(quantumDevice);
     }
 }
 
@@ -174,6 +234,36 @@ DistributeEprProtocol::DistributeEpr(const std::string& dstOwner,
                                      const std::pair<std::string, std::string>& epr)
 {
     NS_LOG_FUNCTION(this << dstOwner << epr.first << epr.second);
+    Send(dstOwner, epr, 0);
+}
+
+void
+DistributeEprProtocol::DistributeEprTo(const std::string& dstOwner,
+                                       const std::pair<std::string, std::string>& epr,
+                                       const Address& to)
+{
+    NS_LOG_FUNCTION(this << dstOwner << epr.first << epr.second << to);
+    Send(dstOwner, epr, GetPort(to));
+}
+
+void
+DistributeEprProtocol::Bind(const Address& local, const Object* application)
+{
+    NS_LOG_FUNCTION(this << local << application);
+    const uint16_t port = GetPort(local);
+    const bool isNew = m_applications.emplace(port, application).second;
+    NS_ABORT_MSG_UNLESS(isNew,
+                        "Two applications of " << GetObject<QuantumNode>()->GetOwner()
+                                               << " receive on port " << port
+                                               << ": a node runs one receiving application per "
+                                                  "service");
+}
+
+void
+DistributeEprProtocol::Send(const std::string& dstOwner,
+                            const std::pair<std::string, std::string>& epr,
+                            uint16_t port)
+{
     Ptr<QuantumNode> quantumNode = GetObject<QuantumNode>();
     NS_ABORT_MSG_UNLESS(quantumNode,
                         "DistributeEprProtocol must be aggregated to a quantum node; "
@@ -183,20 +273,12 @@ DistributeEprProtocol::DistributeEpr(const std::string& dstOwner,
     NS_ABORT_MSG_UNLESS(device,
                         "No quantum channel links " << srcOwner << " and " << dstOwner
                                                     << "; create one with QuantumChannelHelper");
-    // The receiving end may have been linked after the simulation started.
-    Ptr<DistributeEprProtocol> peer =
-        device->GetPeer()->GetNode()->GetObject<DistributeEprProtocol>();
-    if (peer)
-    {
-        peer->ListenToDevices();
-    }
-
     quantumNode->GetQuantumPhyEntity()->GenerateQubitsPure(srcOwner,
                                                            QuantumState::BELL,
                                                            {epr.first, epr.second});
     Ptr<Packet> packet = Create<Packet>();
     packet->AddHeader(QuantumProtocolHeader({}, {epr.first, epr.second}));
-    packet->AddPacketTag(DistributeEprTag());
+    packet->AddPacketTag(DistributeEprTag(port));
     device->SendQubit(epr.second, packet);
     m_sentTrace(dstOwner, epr.first, epr.second);
 }
@@ -216,9 +298,21 @@ DistributeEprProtocol::ReceiveQubit(Ptr<QuantumNetDevice> device,
     }
     QuantumProtocolHeader message;
     packet->PeekHeader(message);
-    NS_ABORT_MSG_IF(message.GetNames().size() != 2,
-                    "A packet of DistributeEprProtocol names " << message.GetNames().size()
-                                                               << " qubit(s) instead of 2");
+    if (tag.GetPort() != 0)
+    {
+        // The qubit is for one application of this node, which uses it from
+        // now on. This happens in the event in which the qubit arrives, so no
+        // step of another protocol can come in between.
+        Ptr<QuantumNode> quantumNode = GetObject<QuantumNode>();
+        const auto it = m_applications.find(tag.GetPort());
+        NS_ABORT_MSG_IF(it == m_applications.end(),
+                        "The qubit " << qubit << " arrives at " << quantumNode->GetOwner()
+                                     << " for an application that receives on port "
+                                     << tag.GetPort()
+                                     << ", and the node has none. Install the application "
+                                        "before the qubit arrives; it need not have started");
+        quantumNode->GetQuantumPhyEntity()->HoldQubits({qubit}, it->second);
+    }
     const std::string srcOwner = device->GetPeer()->GetNode()->GetObject<QuantumNode>()->GetOwner();
     m_receivedTrace(srcOwner, message.GetNames()[0], qubit);
 }

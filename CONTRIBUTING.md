@@ -14,7 +14,7 @@ with `OMP_NUM_THREADS=1`. The CI runs the same commands on every push
 
 | Check | Command |
 | --- | --- |
-| Tests | `./test.py -s quantum` |
+| Tests | `./test.py -s quantum` and `./test.py -s quantum-refusal` |
 | Examples | `./test.py -e "<line of test/examples-to-run.py>"` for each line |
 | Tests with other random seeds | `NS_GLOBAL_VALUE="RngRun=7" ./ns3 run "test-runner --suite=quantum"` |
 | Coding style | `python3 utils/check-style-clang-format.py contrib/quantum/model contrib/quantum/helper contrib/quantum/test contrib/quantum/doc contrib/quantum/utils contrib/quantum/examples/*.cc` |
@@ -55,7 +55,26 @@ Two checks are not in the CI and are run by hand:
   scenario, and attribute defaults put back (`ScopedDefault` in the tests).
 - **A user mistake stops the simulation with a message that says what to do**
   (`NS_ABORT_MSG`). `NS_ASSERT` is for conditions that only a bug of the
-  module can violate; it is compiled out of optimized builds.
+  module can violate; it is compiled out of optimized builds. A new stop gets
+  a test: add the mistake to `examples/quantum-refusal-example.cc` and a
+  `.reflog` file with the message to `test/`; the suite `quantum-refusal`
+  runs the program and compares, as ns-3 does for its own fatal errors
+  (`ExampleAsTestCase`). That suite is only built when the examples are, and
+  it must run in the ns-3 directory with `NS_LOG` unset.
+- **One mistake, one check.** Before adding a check, a default or a second
+  way to reach something, look for the code that already handles the case.
+  Do not handle a state that no caller can produce, and do not repair a
+  mistake silently: refuse it.
+- **A step of a protocol is one event, and it starts from what it depends
+  on.** A step is a function of the application that does all the node does
+  at that moment; do not split it into several events for the same time. A
+  step that needs a qubit is scheduled with `ScheduleWhenOwned`, a step that
+  needs a message starts in `HandleMessage`. A protocol holds the qubits
+  that it creates, receives or takes until it reports its end with
+  `NotifyFinished`, so that the next protocol waits for them: give every
+  protocol an end, on both nodes. A fixed time
+  starts a step only if the step depends on nothing outside the node. Write
+  down, for each step, what it depends on; `doc/decisions.md` has the table.
 - **Every class, function and member has a Doxygen comment**, and
   `check-doxygen.sh` reports nothing.
 - **A change of the public interface is listed in `CHANGES.md`**, with the old

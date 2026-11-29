@@ -47,3 +47,9 @@ build_lib_example(
                     ${libcsma}
 )
 
+
+build_lib_example(
+  NAME quantum-refusal-example
+  SOURCE_FILES quantum-refusal-example.cc
+  LIBRARIES_TO_LINK ${libquantum}
+)

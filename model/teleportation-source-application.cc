@@ -6,10 +6,10 @@
 
 #include "teleportation-source-application.h"
 
-#include "distribute-epr-protocol.h"
 #include "quantum-phy-entity.h"
 #include "qubit.h"
 
+#include "ns3/abort.h"
 #include "ns3/log.h"
 #include "ns3/pair.h"
 #include "ns3/pointer.h"
@@ -43,7 +43,12 @@ TeleportationSourceApplication::GetTypeId()
                           MakeStringAccessor(&TeleportationSourceApplication::m_qubit),
                           MakeStringChecker())
             .AddAttribute("Input",
-                          "State to prepare Alice's qubit in; leave unset if the qubit exists.",
+                          "State to prepare Alice's qubit in. Leave unset if the qubit "
+                          "exists. Alice then measures when her node has the qubit and no "
+                          "other protocol of the node holds it, for example the previous "
+                          "hop of a chain of teleportations, which holds it until it is "
+                          "corrected. The Bell pair is created when the application starts "
+                          "all the same.",
                           PointerValue(),
                           MakePointerAccessor(&TeleportationSourceApplication::m_input),
                           MakePointerChecker<Qubit>())
@@ -69,40 +74,29 @@ void
 TeleportationSourceApplication::DoStartApplication()
 {
     NS_LOG_FUNCTION(this);
-    Ptr<QuantumPhyEntity> qphyent = GetQuantumPhyEntity();
-    const std::string owner = GetOwner();
-
     if (m_input)
     {
-        ScheduleNow(&QuantumPhyEntity::GenerateQubitsPure,
-                    qphyent,
-                    owner,
-                    m_input->GetStateVector(),
-                    std::vector<std::string>{m_qubits.first});
+        GetQuantumPhyEntity()->GenerateQubitsPure(GetOwner(),
+                                                  m_input->GetStateVector(),
+                                                  {m_qubits.first});
     }
+    DistributeEpr({m_qubits.second, m_qubit});
+    // Alice's two qubits are on her node: her measurement depends on nothing
+    // that Bob does, and does not wait for his half of the pair to arrive.
+    Schedule(m_delay, &TeleportationSourceApplication::WaitForQubits, this);
+}
 
-    Ptr<DistributeEprProtocol> distributor = GetEprProtocol();
-    ScheduleNow(&DistributeEprProtocol::DistributeEpr,
-                distributor,
-                GetPeerOwner(),
-                std::pair<std::string, std::string>{m_qubits.second, m_qubit});
-
-    // Bell measurement of Alice's two qubits.
-    Schedule(m_delay,
-             &QuantumPhyEntity::ApplyGate,
-             qphyent,
-             owner,
-             QuantumGate::CNOT,
-             QuantumTensorData{},
-             std::vector<std::string>{m_qubits.second, m_qubits.first});
-    Schedule(m_delay,
-             &QuantumPhyEntity::ApplyGate,
-             qphyent,
-             owner,
-             QuantumGate::HADAMARD,
-             QuantumTensorData{},
-             std::vector<std::string>{m_qubits.first});
-    Schedule(m_delay, &TeleportationSourceApplication::MeasureAndSend, this);
+void
+TeleportationSourceApplication::WaitForQubits()
+{
+    NS_LOG_FUNCTION(this);
+    // The qubit to teleport may be the result of another protocol of this
+    // node, which holds it until it has finished with it; it may also still
+    // be on its way to that protocol.
+    ScheduleWhenOwned(GetOwner(),
+                      {m_qubits.first, m_qubits.second},
+                      &TeleportationSourceApplication::MeasureAndSend,
+                      this);
 }
 
 void
@@ -111,9 +105,14 @@ TeleportationSourceApplication::MeasureAndSend()
     NS_LOG_FUNCTION(this);
     Ptr<QuantumPhyEntity> qphyent = GetQuantumPhyEntity();
     const std::string owner = GetOwner();
+    // Bell measurement of Alice's two qubits.
+    qphyent->ApplyGate(owner, QuantumGate::CNOT, {}, {m_qubits.second, m_qubits.first});
+    qphyent->ApplyGate(owner, QuantumGate::HADAMARD, {}, {m_qubits.first});
     const unsigned zFlag = qphyent->Measure(owner, m_qubits.first).outcome;
     const unsigned xFlag = qphyent->Measure(owner, m_qubits.second).outcome;
     SendMessage(QuantumProtocolHeader({zFlag == 1, xFlag == 1}));
+    // Alice's part is over.
+    NotifyFinished();
 }
 
 } // namespace ns3

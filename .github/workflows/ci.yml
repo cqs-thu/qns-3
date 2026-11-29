@@ -142,7 +142,10 @@ jobs:
         working-directory: ns-3
         # The test runner is called directly, so that a report of a sanitizer
         # shows in the log.
-        run: ./ns3 run --no-build "test-runner --suite=quantum --verbose"
+        run: |
+          ./ns3 run --no-build "test-runner --suite=quantum --verbose"
+          # The messages that the module stops with; this suite runs a program.
+          ./ns3 run --no-build "test-runner --suite=quantum-refusal --verbose"
 
       - name: Run the tests with other random seeds
         if: matrix.name == 'default'

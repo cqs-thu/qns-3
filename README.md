@@ -98,7 +98,7 @@ distillation of eight Bell pairs:
 
 ```text
 Probability that all rounds succeed: 0.762455
-Fidelity of the distilled pair: 0.8765
+Fidelity of the distilled pair: 0.776007
 ```
 
 ## Performance: set OMP_NUM_THREADS
@@ -232,6 +232,7 @@ helper.SetAttribute("SrcQubits", AttributeContainerValue<StringValue>(aliceQubit
 helper.SetAttribute("DstQubits", AttributeContainerValue<StringValue>(bobQubits));
 helper.SetAttribute("FlagQubit", StringValue("Flag"));
 ApplicationContainer apps = helper.Install();
+DistillationNestedAdaptedHelper(qphyent, "Bob").Install();    // Bob's half of each round
 apps.Get(0)->TraceConnectWithoutContext("Finished", MakeBoundCallback(&Report, qphyent));
 
 Simulator::Run();
@@ -257,13 +258,18 @@ operate on qubits through `QuantumPhyEntity`. A classical message is a
 `SendMessage` and receive it in `HandleMessage`. Schedule the steps of the
 protocol with `Schedule`, so that stopping the application cancels them. A
 protocol that needs entanglement asks the Bell pair service of its node, as a
-transport protocol asks IP, and acts when the qubit has arrived:
+transport protocol asks IP, and its peer acts when the qubit has arrived:
 
 ```cpp
 SendMessage(QuantumProtocolHeader({outcomeZ, outcomeX}));   // two measurement outcomes
-GetEprProtocol()->DistributeEpr("Bob", {"A0", "B0"});       // keep A0, send B0 to Bob
-ScheduleWhenOwned("Bob", {"B0"}, &MyApplication::Proceed, this);   // run when Bob holds B0
+DistributeEpr({"A0", "B0"});   // keep A0, send B0 to the peer application
+// In the peer application: run when its node has B0
+ScheduleWhenOwned(GetOwner(), {"B0"}, &MyApplication::Proceed, this);
 ```
+
+An application holds the qubits that it creates, receives or takes until it
+calls `NotifyFinished`; another protocol of the node that waits for one of
+them with `ScheduleWhenOwned` runs then.
 `model/teleportation-source-application.cc` is a short example of a sampled
 protocol and `model/teleportation-adapted-application.cc` of its exact
 counterpart.

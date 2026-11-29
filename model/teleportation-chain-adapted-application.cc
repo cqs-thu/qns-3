@@ -6,7 +6,6 @@
 
 #include "teleportation-chain-adapted-application.h"
 
-#include "distribute-epr-protocol.h"
 #include "quantum-phy-entity.h"
 #include "qubit.h"
 
@@ -71,18 +70,19 @@ TeleportationChainAdaptedApplication::DoStartApplication()
         return;
     }
     // The first node of the chain starts the teleportation.
-    NS_ABORT_MSG_IF(GetPeerOwner().empty(),
-                    "The first node of a teleportation chain needs a PeerOwner attribute");
     m_qubits.first = m_input->GetName();
     if (!m_input->GetStateVector().empty())
     {
-        ScheduleNow(&QuantumPhyEntity::GenerateQubitsPure,
-                    GetQuantumPhyEntity(),
-                    GetOwner(),
-                    m_input->GetStateVector(),
-                    std::vector<std::string>{m_qubits.first});
+        GetQuantumPhyEntity()->GenerateQubitsPure(GetOwner(),
+                                                  m_input->GetStateVector(),
+                                                  {m_qubits.first});
     }
-    Teleport();
+    // The qubit to teleport may also be one that the script made or that
+    // another protocol of the node frees; the application takes it first.
+    ScheduleWhenOwned(GetOwner(),
+                      {m_qubits.first},
+                      &TeleportationChainAdaptedApplication::Teleport,
+                      this);
 }
 
 void
@@ -90,68 +90,45 @@ TeleportationChainAdaptedApplication::Teleport()
 {
     NS_LOG_FUNCTION(this);
     NS_ABORT_MSG_IF(GetPeerOwner().empty(),
-                    "The last node of a teleportation chain cannot teleport");
-    Ptr<QuantumPhyEntity> qphyent = GetQuantumPhyEntity();
-    const std::string owner = GetOwner();
+                    "A node that teleports onward needs a PeerOwner attribute; only the last "
+                    "node of a teleportation chain has none");
     m_qubits.second = m_epr.first;
     m_qubit = m_epr.second;
+    DistributeEpr(m_epr);
+    Schedule(m_delay, &TeleportationChainAdaptedApplication::RotateAndSend, this);
+}
 
-    Ptr<DistributeEprProtocol> distributor = GetEprProtocol();
-    ScheduleNow(&DistributeEprProtocol::DistributeEpr, distributor, GetPeerOwner(), m_epr);
+void
+TeleportationChainAdaptedApplication::RotateAndSend()
+{
+    NS_LOG_FUNCTION(this);
+    Ptr<QuantumPhyEntity> qphyent = GetQuantumPhyEntity();
+    const std::string owner = GetOwner();
+    const std::string simulator = QuantumPhyEntity::SIMULATOR_OWNER;
 
     // Rotate the two local qubits into the Bell basis; they become the flags
     // that select the X and Z corrections.
-    Schedule(m_delay,
-             &QuantumPhyEntity::ApplyGate,
-             qphyent,
-             owner,
-             QuantumGate::CNOT,
-             QuantumTensorData{},
-             std::vector<std::string>{m_qubits.second, m_qubits.first});
-    Schedule(m_delay,
-             &QuantumPhyEntity::ApplyGate,
-             qphyent,
-             owner,
-             QuantumGate::HADAMARD,
-             QuantumTensorData{},
-             std::vector<std::string>{m_qubits.first});
+    qphyent->ApplyGate(owner, QuantumGate::CNOT, {}, {m_qubits.second, m_qubits.first});
+    qphyent->ApplyGate(owner, QuantumGate::HADAMARD, {}, {m_qubits.first});
 
     if (!m_input)
     {
         // Fold the flags of the previous node into the local flags. This stands
         // in for forwarding classical outcomes, hence the noiseless owner.
-        Schedule(m_delay,
-                 &QuantumPhyEntity::ApplyGate,
-                 qphyent,
-                 QuantumPhyEntity::SIMULATOR_OWNER,
-                 QuantumGate::CNOT,
-                 QuantumTensorData{},
-                 std::vector<std::string>{m_qubits.second, m_qubitsPred.second});
-        Schedule(m_delay,
-                 &QuantumPhyEntity::PartialTrace,
-                 qphyent,
-                 std::vector<std::string>{m_qubitsPred.second});
-        Schedule(m_delay,
-                 &QuantumPhyEntity::ApplyGate,
-                 qphyent,
-                 QuantumPhyEntity::SIMULATOR_OWNER,
-                 QuantumGate::CNOT,
-                 QuantumTensorData{},
-                 std::vector<std::string>{m_qubits.first, m_qubitsPred.first});
-        Schedule(m_delay,
-                 &QuantumPhyEntity::PartialTrace,
-                 qphyent,
-                 std::vector<std::string>{m_qubitsPred.first});
+        qphyent->ApplyGate(simulator,
+                           QuantumGate::CNOT,
+                           {},
+                           {m_qubits.second, m_qubitsPred.second});
+        qphyent->PartialTrace({m_qubitsPred.second});
+        qphyent->ApplyGate(simulator, QuantumGate::CNOT, {}, {m_qubits.first, m_qubitsPred.first});
+        qphyent->PartialTrace({m_qubitsPred.first});
     }
 
-    Schedule(m_delay, &TeleportationChainAdaptedApplication::Send, this);
-}
-
-void
-TeleportationChainAdaptedApplication::Send()
-{
-    NS_LOG_FUNCTION(this);
+    // Tell the next node the names of the qubits involved in this hop.
     SendMessage(QuantumProtocolHeader({}, {m_qubits.first, m_qubits.second, m_qubit}));
+    // The part of this node is over. Its two flags stay in its memory until
+    // the next node has folded them into its own.
+    NotifyFinished();
 }
 
 void
@@ -183,30 +160,23 @@ TeleportationChainAdaptedApplication::Proceed()
     // The last node applies the corrections, controlled by the flags.
     Ptr<QuantumPhyEntity> qphyent = GetQuantumPhyEntity();
     const std::string owner = GetOwner();
-    ScheduleNow(&QuantumPhyEntity::ApplyControlledOperation,
-                qphyent,
-                owner,
-                QuantumGate::PAULI_X,
-                QuantumGate::CNOT,
-                QuantumTensorData{},
-                std::vector<std::string>{m_qubitsPred.second},
-                std::vector<std::string>{m_qubits.first});
-    ScheduleNow(&QuantumPhyEntity::PartialTrace,
-                qphyent,
-                std::vector<std::string>{m_qubitsPred.second});
-    ScheduleNow(&QuantumPhyEntity::ApplyControlledOperation,
-                qphyent,
-                owner,
-                QuantumGate::PAULI_Z,
-                QuantumGate::CZ,
-                QuantumTensorData{},
-                std::vector<std::string>{m_qubitsPred.first},
-                std::vector<std::string>{m_qubits.first});
-    ScheduleNow(&QuantumPhyEntity::PartialTrace,
-                qphyent,
-                std::vector<std::string>{m_qubitsPred.first});
-    ScheduleNow(&QuantumPhyEntity::Compact, qphyent);
-    ScheduleNow(&TeleportationChainAdaptedApplication::NotifyFinished, this);
+    qphyent->ApplyControlledOperation(owner,
+                                      QuantumGate::PAULI_X,
+                                      QuantumGate::CNOT,
+                                      {},
+                                      {m_qubitsPred.second},
+                                      {m_qubits.first});
+    qphyent->PartialTrace({m_qubitsPred.second});
+    qphyent->ApplyControlledOperation(owner,
+                                      QuantumGate::PAULI_Z,
+                                      QuantumGate::CZ,
+                                      {},
+                                      {m_qubitsPred.first},
+                                      {m_qubits.first});
+    qphyent->PartialTrace({m_qubitsPred.first});
+    // Simplify the state so that reading the result is cheap.
+    qphyent->Compact();
+    NotifyFinished();
 }
 
 } // namespace ns3

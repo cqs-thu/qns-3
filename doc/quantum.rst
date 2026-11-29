@@ -172,17 +172,23 @@ Bell pair service
 
 Entanglement between two nodes starts with a Bell pair. Distributing one is a
 service below the applications, like IP below TCP: every quantum node has one
-``DistributeEprProtocol`` aggregated to it, and a protocol that needs a pair
-asks the instance of its own node::
+``DistributeEprProtocol`` aggregated to it, and an application that needs a
+pair with its peer asks the instance of its own node::
 
-    GetNode()->GetObject<DistributeEprProtocol>()->DistributeEpr("Bob", {"A0", "B0"});
+    DistributeEpr({"A0", "B0"});
 
 The node creates the pair, keeps the first qubit and sends the second one
 through its ``QuantumNetDevice`` to the destination, with a packet that names
-the two qubits. The two nodes must be linked by a quantum channel. When the
-qubit arrives, after the delay and under the noise of the channel, the
-instance of the destination fires its trace source ``EprReceived``. No
-classical network is involved.
+the two qubits and the application that the second qubit is for. The two
+nodes must be linked by a quantum channel. When the qubit arrives, after the
+delay and under the noise of the channel, the instance of the destination
+gives it to that application and fires its trace source ``EprReceived``. The
+application is named by the port on which it receives its messages, as the
+link layer protocol of Dahlberg et al. (SIGCOMM 2019) names it by a Purpose
+ID. It must be installed on the node before the qubit arrives; it need not
+have started. A script can also ask for a pair that is for no application, with
+``DistributeEprProtocol::DistributeEpr``, or send one to an application with
+``DistributeEprProtocol::DistributeEprTo``. No classical network is involved.
 
 The service listens to the trace source ``Rx`` of the quantum devices and
 marks its packets with a packet tag. A simulation can therefore send qubits of
@@ -197,15 +203,35 @@ Applications
 The protocols are applications derived from ``QuantumApplication``, which
 exchanges classical messages over UDP, on IPv4 or IPv6. A message is a packet
 with a ``QuantumProtocolHeader``, which carries a list of bits, for example
-measurement outcomes, and a list of names of qubits or owners. An application
-schedules the steps of its protocol with ``QuantumApplication::Schedule``, and
-stopping the application cancels the steps that have not run. A step that
-needs a qubit from another node is scheduled with
+measurement outcomes, and a list of names of qubits or owners. A step of a
+protocol is one event: a function of the application that does everything the
+node does at that moment. A step that follows after a time of the node's own
+is scheduled with ``QuantumApplication::Schedule``, and stopping the
+application cancels the steps that have not run. A step that needs a qubit
+from another node is scheduled with
 ``QuantumApplication::ScheduleWhenOwned``: it runs when the node holds the
-qubit, so a classical message may overtake the qubit it is about. The
-condition is tested after the event that is running has finished and again
-right before the step runs, so a qubit that a node creates and sends in one
-event is never counted as held. As in the
+qubit, so a classical message may overtake the qubit it is about. The step
+runs in an event of the application's node, at the same time as and after the
+event that stored the qubit, and the condition is tested right before the
+step runs, so a qubit that a node creates and sends in one event is never
+counted as held. A step
+A qubit that is in a memory is not always ready: Bob's qubit of a
+teleportation arrives before the outcomes that correct it. So a qubit of a
+node is in use by one protocol at a time, which holds it. An application
+holds the qubits that it creates, the qubits that are sent to it and the
+qubits that one of its waiting steps has taken, from the moment they enter
+the memory until it finishes, and it writes no code for this.
+``ScheduleWhenOwned`` waits for a qubit that is there and that no other
+protocol holds. This is how the next hop of a chain of teleportations waits
+for the hop before it, with nothing to set in the script. An application
+holds a qubit that is sent to it whether or not it has started; a classical
+message that arrives before it has started is lost, as for every ns-3
+application. A protocol must report its end with
+``QuantumApplication::NotifyFinished``, on every node. An operation of an
+owner on a qubit that another protocol holds stops the simulation, and a
+protocol that is stopped before it has finished leaves its qubits held.
+Nobody holds a qubit that a script creates or distributes itself. As in
+the
 applications of ns-3, the attribute ``Remote`` holds the address and port of
 the peer and the attribute ``Local`` the address and port on which the
 application receives. The attribute ``PeerOwner`` holds the owner name of the
@@ -333,6 +359,7 @@ quantum channels and the applications::
     helper.SetAttribute("SrcQubits", AttributeContainerValue<StringValue>(aliceQubits));
     helper.SetAttribute("DstQubits", AttributeContainerValue<StringValue>(bobQubits));
     ApplicationContainer apps = helper.Install();
+    DistillationNestedAdaptedHelper(qphyent, "Bob").Install();
     apps.Get(0)->TraceConnectWithoutContext("Finished", MakeBoundCallback(&Report, qphyent));
 
     Simulator::Run();

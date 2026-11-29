@@ -45,13 +45,14 @@ DistillationNestedDestinationApplication::HandleMessage(const QuantumProtocolHea
                                                         const Address& from)
 {
     NS_LOG_FUNCTION(this << message << from);
-    NS_ABORT_MSG_IF(message.GetBits().size() != 1 || message.GetNames().size() != 2,
+    NS_ABORT_MSG_IF(message.GetBits().size() != 2 || message.GetNames().size() != 2,
                     "Malformed distillation message (" << message << ")");
     // The rounds are done in the order in which the messages arrive. Alice
     // announces a round after the rounds it builds on, and her messages take
     // the same path, so this is the order in which she announced them.
     const bool outcomeAlice = message.GetBits()[0];
-    m_rounds.push_back({outcomeAlice, message.GetNames()[0], message.GetNames()[1], from});
+    const bool last = message.GetBits()[1];
+    m_rounds.push_back({outcomeAlice, last, message.GetNames()[0], message.GetNames()[1], from});
     if (m_rounds.size() == 1)
     {
         WaitForQubits();
@@ -88,6 +89,11 @@ DistillationNestedDestinationApplication::MeasureAndReply()
     if (!m_rounds.empty())
     {
         WaitForQubits();
+    }
+    if (round.last)
+    {
+        // The pair that is left is the result: Bob has no more work to do on it.
+        NotifyFinished();
     }
 }
 

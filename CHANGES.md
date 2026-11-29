@@ -57,6 +57,20 @@ These changes alter simulation results.
   was dropped, so `TeleportationChainAdaptedApplication` and `TeleportationAdaptedApplication` reported a higher
   fidelity than the sampled `TeleportationSourceApplication`/`TeleportationDestinationApplication` under memory noise.
   The exact and the sampled protocols now agree; a test checks this.
+- **Exact distillation follows the timetable of the sampled protocol.**
+  `DistillationNestedAdaptedApplication` now runs on both nodes. Alice's
+  distributes the pairs and does her half of each round at intervals of
+  `StepInterval`, as `DistillationNestedSourceApplication` does, and announces
+  each round; Bob's does his half when the announcement and his qubits have
+  arrived. Install Bob's with `DistillationNestedAdaptedHelper(qphyent,
+  "Bob")`. Before, one application did both halves at once and sent no
+  message, so with memory noise it computed another experiment than the
+  sampled protocol runs. A test now checks that every successful sampled run
+  ends with the exact fidelity, under memory noise. The example
+  `distillation-nested-adapted-example --nPairs=8` gives fidelity 0.776007
+  where it gave 0.873115; the success probability is the same. The old
+  application sent its pairs 5 ms apart: with `--stepInterval=5ms` the
+  example gives 0.870527.
 - **Exact distillation no longer samples.** `DistillationNestedAdaptedApplication` used to
   measure its flag qubit with a random outcome and report the fidelity of
   whichever branch came up. The script now conditions on success with
@@ -81,17 +95,39 @@ These changes alter simulation results.
 
 ### Bugs fixed
 
-- An event that waits for qubits (`QuantumPhyEntity::WhenOwned`,
-  `QuantumApplication::ScheduleWhenOwned`) was started as soon as its
-  condition held for a moment. A node that creates a Bell pair and sends one
-  half in the same event holds both qubits for that moment, so a waiting
-  application could act on a qubit that was already leaving, and the
-  simulation stopped with "does not own". This happened to
+- A step that waits for qubits (`QuantumApplication::ScheduleWhenOwned`) was
+  started as soon as its condition held for a moment. A node that creates a
+  Bell pair and sends one half in the same event holds both qubits for that
+  moment, so a waiting application could act on a qubit that was already
+  leaving, and the simulation stopped with "does not own". This happened to
   `EntanglementSwapAdaptedApplication` when the pairs of the chain were
-  distributed one after the other. The condition is now tested after the
-  running event has finished, and again right before the waiting event runs.
+  distributed one after the other. The application now reacts in an event of
+  its own node, after the running event has finished, and tests the condition
+  right before the step runs.
+- `teleportation-chain-example` started every hop at a fixed time. A node can
+  only teleport the qubit onward once it holds it and has corrected it. With
+  a `hopInterval` shorter than the time a hop takes, a node measured a qubit
+  that was not corrected yet, and the example printed a wrong state without
+  an error (fidelity 0.29 with `--hopInterval=1ms`). A qubit of a node is now
+  in use by one protocol from the moment it enters the memory: the protocol
+  that created it, the application that it was sent to, or the application
+  whose waiting step took it. The destination of a hop holds its qubit from
+  the arrival until it is corrected, and the source of the next hop, on the
+  same node, measures when the node has the qubit and nobody else holds it.
+  A script wires nothing. An application holds a qubit that is sent to it
+  whether or not it has started. A classical message that arrives before an
+  application has started is lost, as for every ns-3 application; its
+  protocol then does not finish, and nobody uses its qubits.
+- Every protocol reports its end on every node, with the trace source
+  `Finished` and `IsFinished()`: its qubits are free from then on. For Bob's
+  side of the nested distillations, Alice's announcement of a round carries
+  one more bit, "this is the last round".
+- A classical message that the socket refused to send, for example for want
+  of a route, stopped nothing, and the protocol waited forever. The
+  simulation now stops with a message.
 - A qubit that was discarded while it crossed a channel still "arrived": the
   device fired its `Rx` trace and the Bell pair service reported the pair.
+  `PartialTrace` now refuses a qubit that is crossing a channel.
 - `PartialTrace` left the discarded qubit in the memory of its owner and in
   the records of the entity, so `QuantumMemory` listed qubits that no longer
   existed and the records grew with every qubit ever created.
@@ -260,8 +296,13 @@ Smaller changes of the interface:
 | `Ptr<QuantumMemory> QuantumNode::GetQuantumMemory()` | Returns `Ptr<const QuantumMemory>`: a simulation reads the memory |
 | `QuantumMemory(names)`, `QuantumNode()` | Removed; `QuantumPhyEntity::AddNode` creates the node and its memory |
 | A noise model implements `GetOperation` and `GetDescription` | It also implements `IsTimeAdditive` |
-| `void QuantumPhyEntity::AcceptQubit(...)` | Returns `bool`: false if the qubit was discarded on its way |
-| Any qubit name | A name must not start with `ancilla#`, the prefix of `AllocAncillaQubit()` |
+| `PartialTrace` of any qubit | The qubit must be in a memory, not on a quantum channel |
+| `DistillationSourceApplication::IsDone()`, `DistillationDestinationApplication::IsDone()` | `QuantumApplication::IsFinished()`, for every application |
+| A script started a protocol that uses the result of another one at a fixed time | A qubit of a node is in use by one protocol, which holds it until it finishes (`QuantumPhyEntity::HoldQubits`, `FreeAllQubits`, `IsFree`, `SetActor`; `QuantumApplication::Hold` for the rare case in which this does not happen by itself). `ScheduleWhenOwned` waits for a qubit that is there and free, and takes it. Acting as an owner on a qubit that another protocol holds stops the simulation |
+| An application asked for a pair with `GetEprProtocol()->DistributeEpr(peer, epr)`, and the second qubit arrived for the node | `QuantumApplication::DistributeEpr(epr)` sends it to the peer application, which holds it from its arrival (`DistributeEprProtocol::DistributeEprTo(dstOwner, epr, to)`, `Bind`). The application must be installed on the node when the qubit arrives. `DistributeEprProtocol::DistributeEpr` stays for a script: nobody holds its qubits |
+| A script acted as an owner on a qubit while a protocol worked on it | Wait for the `Finished` trace source of the protocol, or read as `QuantumPhyEntity::SIMULATOR_OWNER` |
+| `DistillationNestedAdaptedHelper(qphyent, "Alice", "Bob")` installed the whole protocol | It installs Alice's application; `DistillationNestedAdaptedHelper(qphyent, "Bob")` installs Bob's. New attribute `StepInterval` |
+| No notice when a qubit enters a memory | Trace source `Store` of `QuantumPhyEntity`: the owner and the name of a qubit that was created or has arrived. Trace source `Free`: a qubit that a protocol has stopped holding |
 | `EntanglementSwapAdaptedHelper(qphyent)`, `EntanglementSwapAdaptedLocalHelper(qphyent)` | The constructors are `explicit` |
 
 ### ns-3 conventions
@@ -272,7 +313,7 @@ What ns-3 does differently and was changed:
 | Before | Now | As in ns-3 |
 | --- | --- | --- |
 | Classical messages were text with `.` between the fields: `JoinMessage`, `SplitMessage` | `QuantumProtocolHeader`, a `Header` that carries bits and names. `SendMessage(header)`, `HandleMessage(header, from)` | `SeqTsHeader`; "every protocol header ... should derive from the abstract Header base class" |
-| An application scheduled its steps with `Simulator::Schedule` and never cancelled them | `QuantumApplication::Schedule` and `ScheduleNow`; stopping the application cancels the steps that have not run | `UdpEchoClient::CancelEvents` |
+| An application scheduled its steps with `Simulator::Schedule` and never cancelled them | `QuantumApplication::Schedule`; a step is one function of the application that does all the node does at that moment; stopping the application cancels the steps that have not run | `UdpEchoClient::CancelEvents` |
 | `QuantumApplication` had the trace source `Finished` only | Also `Tx` and `Rx` | `SourceApplication`, `SinkApplication` |
 | Every application had the attribute `QPhyEntity` | Removed; an application reaches the entity through its node | `Socket::CreateSocket(GetNode(), ...)` |
 | No stream assignment in the helper | `QuantumNetStackHelper::AssignStreams(nodes, stream)` | `InternetStackHelper::AssignStreams` |
@@ -438,7 +479,17 @@ the names of the log components.
   successes is compared with the exact probability.
 - New tests: one round of distillation with `DistillationSourceApplication`
   and `DistillationDestinationApplication`, which no test or example ran; what
-  the memories of the nodes list; a qubit that is discarded on its way; a
-  qubit and a packet that a simulation sends itself; events that wait for
-  qubits; reading a qubit without changing it; `SetErrorModel`.
+  the memories of the nodes list; a qubit and a packet that a simulation
+  sends itself; steps that wait for qubits, on which node they run and in
+  which order; a chain of teleportations in which each hop starts when the
+  hop before it has finished; an application on a node without a classical
+  network; reading a qubit without changing it; `SetErrorModel`; sampled and
+  exact nested distillation under memory noise; a chain whose first
+  destination starts after its qubit has arrived; a qubit that an
+  application holds before it knows its name; two applications that wait for
+  the same qubit.
+- Eight mistakes of a script and the messages they stop with are tested by
+  running `quantum-refusal-example`, as ns-3 tests its own fatal errors. They
+  are a suite of their own, `quantum-refusal`, which is built when the
+  examples are.
 - `CITATION.cff` says how to cite the module.

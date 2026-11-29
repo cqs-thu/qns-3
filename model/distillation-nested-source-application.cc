@@ -6,7 +6,6 @@
 
 #include "distillation-nested-source-application.h"
 
-#include "distribute-epr-protocol.h"
 #include "quantum-basis.h"
 #include "quantum-phy-entity.h"
 
@@ -90,13 +89,11 @@ DistillationNestedSourceApplication::Distillate(const std::vector<std::string>& 
     }
     else
     {
-        Ptr<DistributeEprProtocol> distributor = GetEprProtocol();
         for (std::size_t i = 0; i < 2; ++i)
         {
             Schedule(m_occupied,
-                     &DistributeEprProtocol::DistributeEpr,
-                     distributor,
-                     GetPeerOwner(),
+                     &DistillationNestedSourceApplication::DistributeEpr,
+                     this,
                      std::pair<std::string, std::string>{srcQubits[i], dstQubits[i]});
             m_occupied += m_interval;
         }
@@ -120,7 +117,9 @@ DistillationNestedSourceApplication::DistillateOnce(const std::vector<std::strin
     const std::string owner = GetOwner();
     qphyent->ApplyGate(owner, QuantumGate::CNOT, {}, {srcQubits[half], srcQubits[0]});
     const unsigned outcome = qphyent->Measure(owner, srcQubits[half]).outcome;
-    SendMessage(QuantumProtocolHeader({outcome == 1}, {dstQubits[0], dstQubits[half]}));
+    // The round over all the pairs is the last one: Bob's protocol ends with it.
+    const bool last = srcQubits.size() == m_srcQubits.size();
+    SendMessage(QuantumProtocolHeader({outcome == 1, last}, {dstQubits[0], dstQubits[half]}));
 }
 
 void

@@ -112,8 +112,7 @@ main(int argc, char* argv[])
     DistillationNestedDestinationHelper dstHelper(qphyent, "Alice", "Bob");
     dstHelper.Install();
 
-    // The report stops the simulation; this is only a deadline.
-    Simulator::Stop(Hours(1));
+    // The report stops the simulation.
     Simulator::Run();
     NS_ABORT_MSG_UNLESS(g_finished, "The protocol did not finish");
 

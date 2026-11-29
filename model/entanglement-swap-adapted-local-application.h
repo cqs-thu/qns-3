@@ -48,11 +48,6 @@ class EntanglementSwapAdaptedLocalApplication : public QuantumApplication
   private:
     void DoStartApplication() override;
 
-    /**
-     * Run the whole chain of swappings.
-     */
-    void EntanglementSwapping();
-
     std::vector<std::string>
         m_qubitsFormer; //!< Per node, the qubit entangled with the previous node
     std::vector<std::string> m_qubitsLatter; //!< Per node, the qubit entangled with the next node

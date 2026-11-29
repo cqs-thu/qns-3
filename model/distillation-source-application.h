@@ -39,13 +39,6 @@ class DistillationSourceApplication : public QuantumApplication
     static TypeId GetTypeId();
 
     /**
-     * Check whether Bob has sent the verdict.
-     *
-     * @return True once the round is over.
-     */
-    bool IsDone() const;
-
-    /**
      * Check whether the distillation has succeeded.
      *
      * @return True if the round is over and succeeded.
@@ -64,7 +57,6 @@ class DistillationSourceApplication : public QuantumApplication
     std::pair<std::string, std::string> m_eprGoal; //!< The pair to keep: Alice's and Bob's qubit
     std::pair<std::string, std::string> m_eprMeas; //!< The pair to measure: Alice's and Bob's qubit
     Time m_interval;                               //!< Time between the steps of the protocol
-    bool m_done{false};                            //!< Whether the verdict has arrived
     bool m_win{false};                             //!< The verdict
 };
 

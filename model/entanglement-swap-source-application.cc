@@ -69,11 +69,11 @@ EntanglementSwapSourceApplication::MeasureAndSend()
                        {m_qubits.first});
     const unsigned zFlag = qphyent->Measure(owner, m_qubits.first).outcome;
     const unsigned xFlag = qphyent->Measure(owner, m_qubits.second).outcome;
-    ScheduleNow(&QuantumPhyEntity::PartialTrace,
-                qphyent,
-                std::vector<std::string>{m_qubits.first, m_qubits.second});
+    qphyent->PartialTrace({m_qubits.first, m_qubits.second});
 
     SendMessage(QuantumProtocolHeader({zFlag == 1, xFlag == 1}));
+    // The part of this repeater is over.
+    NotifyFinished();
 }
 
 } // namespace ns3

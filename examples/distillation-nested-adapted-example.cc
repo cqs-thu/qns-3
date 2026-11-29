@@ -56,12 +56,16 @@ main(int argc, char* argv[])
     double fidelity = 0.95;
     Time coherenceTime = Seconds(20);
     Time linkDelay = MicroSeconds(100);
+    Time stepInterval = MilliSeconds(100);
 
     CommandLine cmd(__FILE__);
     cmd.AddValue("nPairs", "Number of Bell pairs to distill, a power of two", nPairs);
     cmd.AddValue("fidelity", "Fidelity of each distributed Bell pair", fidelity);
     cmd.AddValue("coherenceTime", "Coherence time of the memories of both nodes", coherenceTime);
     cmd.AddValue("linkDelay", "Time of flight of a qubit over a quantum channel", linkDelay);
+    cmd.AddValue("stepInterval",
+                 "Time between two steps of Alice: a pair or her part of a round",
+                 stepInterval);
     cmd.Parse(argc, argv);
 
     // The classical network: all nodes on one CSMA segment, with IPv6.
@@ -108,13 +112,15 @@ main(int argc, char* argv[])
     helper.SetAttribute("SrcQubits", AttributeContainerValue<StringValue>(aliceQubits));
     helper.SetAttribute("DstQubits", AttributeContainerValue<StringValue>(bobQubits));
     helper.SetAttribute("FlagQubit", StringValue("Flag"));
+    helper.SetAttribute("StepInterval", TimeValue(stepInterval));
     ApplicationContainer apps = helper.Install();
+    // Bob's application does his half of each round when Alice announces it.
+    DistillationNestedAdaptedHelper(qphyent, "Bob").Install();
     // What to report, and when: the success probability and the fidelity, once all rounds are done.
     apps.Get(0)->TraceConnectWithoutContext("Finished",
                                             MakeBoundCallback(&ReportDistillation, qphyent));
 
-    // The report stops the simulation; this is only a deadline.
-    Simulator::Stop(Hours(1));
+    // The report stops the simulation.
     Simulator::Run();
     NS_ABORT_MSG_UNLESS(g_finished, "The protocol did not finish");
 

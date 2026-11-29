@@ -72,8 +72,9 @@ a success probability).
 
 ### 7. Examples run until the protocol reports
 
-The report function calls `Simulator::Stop()`. The fixed stop time is only a
-deadline.
+The report function calls `Simulator::Stop()`. There is no fixed stop time.
+If the protocol never reports, the events run out, and the example says that
+the protocol did not finish.
 
 - Why: a fixed stop time must be recomputed whenever a delay changes.
 
@@ -121,7 +122,7 @@ addresses when they install the application: both ends ask
 
 A classical message is a packet with a `QuantumProtocolHeader`, which carries
 a list of bits (measurement outcomes, a verdict) and a list of names (qubits,
-owners). `QuantumMessenger` wraps the UDP sockets of an application. The
+owners). An application sends and receives them on one UDP socket. The
 packet that travels with a qubit carries the same header.
 
 - Why: ns-3 protocols put their data in `Header` subclasses, so that a
@@ -418,19 +419,30 @@ owner holds the qubits.
 - Helpers take owner names: `TeleportationSourceHelper(qphyent, "Alice",
   "Bob")`.
 
-### 33. An event that waits for qubits is tested when it runs
+### 33. A step that waits for qubits is an event of its application
 
-`QuantumPhyEntity::WhenOwned` keeps the waiting events in a list. A change of
-ownership schedules one check for the current time. The check tests each
-condition right before it runs the event.
+`QuantumPhyEntity` fires the trace source `Store` when a qubit enters a
+memory. A `QuantumApplication` that has waiting steps then schedules one
+check on its own node, with `Simulator::ScheduleWithContext`. The check tests
+each condition right before it runs the step. The ready steps of one
+application run in that one event, in the order in which they were
+scheduled; between applications, the order is that of their check events.
 
-- Before: the condition was tested inside the event that changed the
-  ownership, and the waiting event was scheduled at once. A node that creates
-  a pair and sends one half in the same event holds both qubits in between,
-  so an application could be started for a qubit that was already leaving.
-- Why a check of its own: the condition must hold when the protocol step
-  runs, not at some moment inside another event.
-- Events of applications that have stopped are dropped from the list.
+- First version: the condition was tested inside the event that changed the
+  ownership, and the step was scheduled at once. A node that creates a pair
+  and sends one half in the same event holds both qubits in between, so an
+  application could be started for a qubit that was already leaving.
+- Second version: `QuantumPhyEntity::WhenOwned` kept the waiting steps of all
+  applications and ran them from one event of the entity. A step then ran in
+  the context of whichever node had caused the check, the physical layer ran
+  code of the applications, and it needed cancel flags and a reference count
+  to forget the steps of applications that had stopped.
+- Why an event of the application: in ns-3 the events of a node run in the
+  context of that node, and a lower layer tells an upper layer that something
+  happened; the upper layer decides what to do.
+- As in ns-3: a channel delivers to a node with `ScheduleWithContext`
+  (`SimpleChannel::Send`); `PointToPointNetDevice` keeps the callbacks for a
+  link change in a `TracedCallback`.
 
 ### 34. A memory model must add up over time
 
@@ -474,7 +486,9 @@ when it is first needed.
 ### 37. The Bell pair service shares the quantum device
 
 `DistributeEprProtocol` listens to the `Rx` trace source of the devices and
-puts a packet tag on its packets.
+puts a packet tag on its packets. It learns of the devices from
+`Node::RegisterDeviceAdditionListener`, which reports the devices a node has
+and those it gets later.
 
 - Before: it set the receive callback of the device, which has one slot, and
   read every packet as its own message.
@@ -482,6 +496,8 @@ puts a packet tag on its packets.
   callback stays free for the simulation.
 - Why a tag: `SimpleNetDevice` of ns-3 also marks its packets with a tag of
   its own (`SimpleTag` in `simple-net-device.cc`).
+- The tag also carries the port of the application that the qubit is for
+  (decision 44).
 - Not done: a protocol number for `QuantumNetDevice::SendQubit`, as
   `NetDevice::Send` has. It would be the full ns-3 answer once more than one
   protocol sends qubits.
@@ -589,15 +605,216 @@ sanitizers of GCC and runs the tests and the examples under them.
 - Rejected: a coverage threshold in the CI. `utils/coverage.py` reports the
   coverage; a number to reach invites tests written for the number.
 
+## Event flow
+
+### 40. One step of a protocol is one event
+
+A step is a function of the application that does everything the node does
+at that moment: for example the two gates and the two measurements of a Bell
+measurement, and the message with the outcomes.
+
+- Before: a step was a list of events for the same time, one per gate
+  (`ScheduleNow(&QuantumPhyEntity::ApplyGate, ...)`), up to six per repeater.
+  The gates ran in the right order only because ns-3 runs events of the same
+  time in the order in which they were scheduled, and an event of another
+  node could run between two gates of one operation.
+- As in ns-3: an application schedules a function of its own for each thing
+  it does, as `UdpClient` schedules `UdpClient::Send`.
+- An application still schedules a function of another object for a later
+  time, as a channel schedules the `Receive` function of a device.
+
+### 41. A step starts from what it depends on
+
+| Step | Depends on | Started by |
+| --- | --- | --- |
+| Bell measurement of a sender or a repeater | its own two qubits | a time of its own, or `ScheduleWhenOwned` when one of the two comes from a neighbor |
+| Correction at a receiver | the outcomes and the qubit | the message, then `ScheduleWhenOwned` |
+| Bob's half of a distillation round | Alice's outcome and his two qubits; the rounds that the round builds on | the message, then `ScheduleWhenOwned`; one round at a time, in the order of the messages |
+| Next hop of a chain of teleportations | the corrected qubit of the hop before it | `ScheduleWhenOwned`: the node has the qubit and the protocol that corrects it has finished (decision 44) |
+| Reading a result | the end of the protocol | the `Finished` trace source |
+
+- A fixed time starts a step only where the step depends on nothing outside
+  the node: `LocalOperationDelay`, `StepInterval`.
+- Before: `teleportation-chain-example` started hop i at i times
+  `hopInterval`. With an interval shorter than a hop, a node measured a qubit
+  that was not corrected yet and the result was wrong without an error.
+- `QuantumApplication::IsFinished()` replaces the `IsDone()` of the two
+  distillation applications.
+
+### 42. A check stays where a mistake of the user arrives; a fallback goes
+
+Removed, because another check or ns-3 already covers the case:
+
+- the search for devices at every `DistributeEpr` call (decision 37);
+- the stop time of one hour in the examples (decision 7);
+- the reserved prefix `ancilla#`: the backend refuses a name that exists,
+  and `AllocAncillaQubit` says which names a script must not use;
+- a qubit that is discarded on its way and then does not arrive:
+  `PartialTrace` refuses it, as every other operation does;
+- the default noise models filled in after construction: they are the
+  initial values of the attributes, as `OnOffApplication` does for `OnTime`.
+  A default that a script sets to null is refused where it is needed, in the
+  one function that picks between the model of a node or a channel and the
+  default;
+- the same check in two places: for a quantum node, in three functions of
+  `QuantumApplication`; for the far end of a channel, in the device and in
+  the channel; for an open socket, in the application and in the messenger;
+- `QuantumMessenger` with two sockets: the application has one socket;
+- `QuantumMemory::RemoveQubit` that returned false for a missing qubit; the
+  number of names in a packet of the Bell pair service; the reset of the
+  plan of `DistillationNestedAdaptedApplication` at each start.
+
+Kept, because nothing else catches the mistake: the checks of ownership, of
+names and sizes that a script passes in, of messages that arrive from the
+network, of the noise model of a memory, of a result that is read after
+`Simulator::Destroy()`, and of counters that would overflow without a sign.
+
+Added, because the mistake had no check at all: a classical message that the
+socket refuses to send (no route, or addresses of different kinds) stopped
+nothing, and the protocol waited forever.
+
+A stop is tested the way ns-3 tests its own fatal errors, for example in
+`command-line-test-suite.cc`: an `ExampleAsTestCase` runs a program that makes
+the mistake, here `quantum-refusal-example`, and compares what it prints with
+a `.reflog` file. These tests are a suite of their own, `quantum-refusal`,
+which the build includes only when the examples are built, as ns-3 does with
+its own suites of this kind.
+
+### 44. A qubit of a node is in use by one protocol, from its first moment
+
+A qubit that is in the memory of a node is not always ready: Bob's qubit of a
+teleportation arrives before the outcomes that correct it. So every qubit of
+a node is in use by one protocol, which holds it, and it gets its holder in
+the event in which it enters the memory:
+
+| How the qubit reaches the protocol | Who makes the protocol its holder |
+| --- | --- |
+| The protocol creates it | The entity, for the protocol that is acting (`QuantumPhyEntity::SetActor`) |
+| It is sent to the protocol: `QuantumApplication::DistributeEpr` sends the second qubit of a pair to the peer application | The Bell pair service of the node at which it arrives (`DistributeEprProtocol::DistributeEprTo`, `Bind`) |
+| A waiting step of the protocol takes a free qubit | `QuantumApplication::ScheduleWhenOwned`, when the step runs |
+
+A protocol holds its qubits until it finishes (`NotifyFinished`), sends them
+away or discards them. `ScheduleWhenOwned` runs a step when the node has the
+qubits and no other protocol holds them. A protocol writes no code for any
+of this.
+
+- Why on the qubit: what the next protocol depends on is the qubit, and the
+  node knows the state of its own qubits. Nothing crosses the network without
+  a message, and a script names only qubits.
+- Why from the first moment, and why a pair is sent to an application: this
+  is what the stacks that run on hardware do. In the link layer protocol of
+  Dahlberg et al. (SIGCOMM 2019) the memory manager allocates a qubit to a
+  request, and the reply carries a "Purpose ID: port/application ID", "used
+  for forwarding OK messages to the appropriate application". In QNodeOS
+  (Delle Donne et al., Nature 2025) "qubits are only visible to the process
+  that allocates them", and a qubit passes on by a transfer of ownership.
+  QuISP allocates a pair to a rule set when it is stored, and SeQUeNCe marks
+  a memory as occupied by a protocol. The port in the packet that travels
+  with a qubit is our Purpose ID.
+- An application is bound to its address when ns-3 initializes it
+  (`Application::DoInitialize`): at the start of the simulation, or right
+  after it is added to a node while the simulation runs. That is before it
+  starts, so it holds a qubit that arrives before its start time. Its socket
+  opens at the start, as in every ns-3 application, so a classical message
+  that arrives earlier is lost; the protocol then does not finish, and the
+  qubit stays in use.
+- Rejected, after a first version: `QuantumApplication::Hold` called by a
+  protocol when it starts, for qubits whose names it knows. A qubit was then
+  free unless somebody had said otherwise. That left two holes: a qubit that
+  arrived before the application had started could be taken by another
+  protocol, and an application that learns the names of its qubits from a
+  message could not hold them at all.
+- Rejected before that: an attribute `StartAfter` that named the application
+  to wait for. A script had to wire two applications together, and nothing
+  kept it from naming an application on another node, which would have told
+  a node that a far protocol had finished without any message.
+- Rejected before that: installing the applications of a hop from the
+  `Finished` trace source of the hop before it; every script had to write the
+  dependency again.
+- Mistakes are refused. An operation of an owner on a qubit that another
+  protocol holds stops the simulation; for this the entity must know which
+  protocol is acting, and `QuantumApplication` tells it around each step. A
+  qubit that arrives for an application that its node does not have stops
+  the simulation, and so do two applications of a node that receive for the
+  same service. Operations of the simulator owner and `PartialTrace` are not
+  checked, so a script can always read a result as the simulator owner.
+- A protocol that stops before it has finished leaves its qubits held for
+  good: the correction will never come, and the next protocol must not use
+  the qubit. Nothing is needed for this, because only finishing frees.
+- So a protocol must have an end on every node, or the qubits that it leaves
+  stay in use. The sending side of a teleportation and a repeater finish
+  when they have sent their outcomes. For Bob's side of the nested
+  distillations, Alice's announcement of a round carries one more bit, "this
+  is the last round".
+- The sinks of the `Finished` trace source are code of the simulation
+  script, so no protocol is acting while they run: a qubit that a script
+  creates there belongs to nobody.
+- A hold names the qubit and the protocol, not the node: a qubit is at one
+  node at a time.
+- Nobody holds a qubit that a script creates or distributes itself
+  (`DistributeEprProtocol::DistributeEpr`), and the first application that
+  waits for it takes it. `entanglement-swap-example` distributes the pairs
+  of the chain this way; the qubit of the last node is not ready before it
+  is corrected, so the script sends that one to the application there
+  (`DistributeEprTo`).
+- An exact variant that acts for its peer has no application on the peer node
+  to send a qubit to. It holds the qubit there itself, right after it has
+  sent it (`QuantumApplication::Hold`, in `TeleportationAdaptedApplication`).
+- Removed: the stop of a teleportation source whose qubit was neither on the
+  node nor held there. A qubit that is still on its way to another protocol
+  of the node looks the same, so the check would stop a correct simulation.
+  A wrong name now waits, and the examples report that the protocol did not
+  finish.
+- Not done, although the real stacks do it: a qubit of a protocol that failed
+  is discarded and the other end is told (the EXPIRE message of the link
+  layer and of QNP); that needs a cutoff time. A qubit that arrives before
+  its application exists is kept until a program asks for it (QNodeOS); here
+  the application must be installed by then. The Bell state of a pair is
+  delivered as data instead of being corrected (QNP, QNodeOS); the protocols
+  here correct.
+
+### 43. The exact nested distillation has the timetable of the sampled one
+
+`DistillationNestedAdaptedApplication` runs on both nodes, as
+`TeleportationChainAdaptedApplication` runs on every node of a chain. Alice's
+application does her steps at intervals of `StepInterval` and announces each
+round with a message; Bob's does his half of a round when the message and his
+two qubits have arrived, one round at a time, and replies.
+
+- Before: one application on Alice's node distributed the pairs one after
+  the other, each when the one before it had arrived, and did both halves of
+  a round at once. With memory noise that is another experiment than the one
+  the sampled applications run.
+- Why: an exact variant is there to give what the sampled protocol gives on
+  average, and with memory noise that depends on when each gate is applied.
+- A test compares the two under memory noise: the same finishing time, and
+  the exact fidelity in every sampled run in which all rounds succeed.
+- Limit: the messages of the two protocols differ by a few bytes. On a link
+  with a finite data rate Bob's steps are then some microseconds apart,
+  unless both are given the same `PacketSize`.
+
 ## Open questions
+
+- Classical messages are UDP datagrams and are not sent again. While the IP
+  stack resolves the address of a neighbor it keeps only a few packets (three
+  for ARP in ns-3), so a burst of messages at the start loses some, and the
+  protocol never finishes; the examples then say so. `--stepInterval=0ms`
+  with eight pairs does this.
+- Bob's rounds of the nested distillation follow the order in which Alice's
+  messages arrive. A network that reorders messages would need a round
+  number in the message.
+- A step that `ScheduleWhenOwned` runs for another owner, as the exact
+  variants do, runs on the node of the application, not on the node that
+  holds the qubit.
 
 - The module is skipped when ExaTN is missing, although the stabilizer
   backend does not need it. Building without ExaTN, with the stabilizer
   backend only, would spare new users the hardest step of the installation.
 - The nested distillation does not twirl, so its second level lowers the
   fidelity (0.9, then 0.926, then 0.872).
-- A quantum channel never loses a qubit. Loss needs a decision on what the
-  protocols do when a qubit does not arrive.
+- A quantum channel never loses a qubit, and `PartialTrace` refuses a qubit
+  that is on its way. Loss needs a decision on what the protocols do when a
+  qubit does not arrive.
 - `TensorNetworkBackend` contracts the network of all qubits at every query.
   The blocks and the label-based network of `CuTensorNetBackend` (decision
   32) would serve it as well; ExaTN would then only compute, and a built-in
@@ -617,6 +834,11 @@ sanitizers of GCC and runs the tests and the examples under them.
   qubits are there. With memory noise and links that are ready at different
   times the two give different results.
 - Two receiving applications for the same service on one node ask for the
-  same port, and the second one fails to bind.
+  same port, and the second one is refused before it starts.
+- An application that is given the name of a qubit that never appears waits
+  and does not finish. A node cannot know that a qubit will come; the real
+  stacks use a timeout.
+- A protocol that stops early keeps its qubits, and the receiving application
+  must be installed before its qubit arrives (decision 44, "not done").
 - The module has no version number and no release notes of its own; the
   changes since the version of the paper break its interface.

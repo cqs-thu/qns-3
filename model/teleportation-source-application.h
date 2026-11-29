@@ -42,6 +42,12 @@ class TeleportationSourceApplication : public QuantumApplication
     void DoStartApplication() override;
 
     /**
+     * Wait until Alice's node has her two qubits and no other protocol holds
+     * them.
+     */
+    void WaitForQubits();
+
+    /**
      * Measure the two qubits of Alice and send the outcomes to Bob.
      */
     void MeasureAndSend();

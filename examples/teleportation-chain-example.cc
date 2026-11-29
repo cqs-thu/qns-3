@@ -78,7 +78,10 @@ main(int argc, char* argv[])
     CommandLine cmd(__FILE__);
     cmd.AddValue("nNodes", "Number of nodes of the chain", nNodes);
     cmd.AddValue("fidelity", "Fidelity of each distributed Bell pair", fidelity);
-    cmd.AddValue("hopInterval", "Time between the starts of two consecutive hops", hopInterval);
+    cmd.AddValue("hopInterval",
+                 "Time between the starts of two consecutive hops; a hop that would start "
+                 "before the previous one has finished waits for its qubit",
+                 hopInterval);
     cmd.AddValue("linkDelay", "Time of flight of a qubit over a quantum channel", linkDelay);
     cmd.Parse(argc, argv);
     NS_ABORT_MSG_IF(nNodes < 2, "The chain needs at least 2 nodes");
@@ -122,6 +125,11 @@ main(int argc, char* argv[])
     // The state to teleport: sqrt(5/7) |0> + i sqrt(2/7) |1>.
     const QuantumTensorData state{{std::sqrt(5.0 / 7.0), 0.0}, {0.0, std::sqrt(2.0 / 7.0)}};
 
+    // A node can only teleport the qubit onward once it has it and has
+    // corrected it. The destination of a hop holds the qubit until then, and
+    // the source of the next hop, on the same node, waits for the qubit. So
+    // a hopInterval that is shorter than a hop takes does no harm.
+    Ptr<Application> lastDestination;
     for (uint32_t i = 0; i + 1 < nNodes; ++i)
     {
         TeleportationSourceHelper srcHelper(qphyent, owners[i], owners[i + 1]);
@@ -140,19 +148,14 @@ main(int argc, char* argv[])
         dstHelper.SetAttribute("Qubit", StringValue(owners[i + 1] + "_Qubit0"));
         ApplicationContainer dstApp = dstHelper.Install();
         dstApp.Start(i * hopInterval);
-        if (i + 2 == nNodes)
-        {
-            // What to report, and when: the state at the last node, once it is corrected.
-            dstApp.Get(0)->TraceConnectWithoutContext("Finished",
-                                                      MakeBoundCallback(&ReportTeleportedState,
-                                                                        qphyent,
-                                                                        state,
-                                                                        owners.back() + "_Qubit0"));
-        }
+        lastDestination = dstApp.Get(0);
     }
+    // What to report, and when: the state at the last node, once it is corrected.
+    lastDestination->TraceConnectWithoutContext(
+        "Finished",
+        MakeBoundCallback(&ReportTeleportedState, qphyent, state, owners.back() + "_Qubit0"));
 
-    // The report stops the simulation; this is only a deadline.
-    Simulator::Stop(Hours(1));
+    // The report stops the simulation.
     Simulator::Run();
     NS_ABORT_MSG_UNLESS(g_finished, "The protocol did not finish");
 

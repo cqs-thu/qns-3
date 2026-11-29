@@ -69,8 +69,10 @@
 
 #include <cmath>
 #include <complex>
+#include <functional>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 /**
@@ -401,6 +403,68 @@ class ScopedDefault
 };
 
 } // namespace
+
+/**
+ * @ingroup quantum-tests
+ * An application whose steps are functions of a test: each one runs when an
+ * owner holds given qubits.
+ */
+class WaitingApplication : public QuantumApplication
+{
+  public:
+    /**
+     * Add a step; call this before the simulation starts.
+     *
+     * @param owner Owner name of the node that must hold the qubits.
+     * @param qubits Names of the qubits.
+     * @param step The function to run then.
+     */
+    void Wait(const std::string& owner,
+              const std::vector<std::string>& qubits,
+              std::function<void()> step)
+    {
+        m_steps.push_back({owner, qubits, std::move(step)});
+    }
+
+  private:
+    void DoStartApplication() override
+    {
+        for (const auto& step : m_steps)
+        {
+            ScheduleWhenOwned(step.owner,
+                              step.qubits,
+                              &WaitingApplication::Run,
+                              this,
+                              step.function);
+        }
+    }
+
+    /**
+     * Run a step.
+     *
+     * @param function The function of the step.
+     */
+    void Run(std::function<void()> function)
+    {
+        function();
+        if (++m_nRun == m_steps.size())
+        {
+            // The protocol of this application is over: it frees what it holds.
+            NotifyFinished();
+        }
+    }
+
+    /// A step of the application.
+    struct Step
+    {
+        std::string owner;               //!< The owner that must hold the qubits
+        std::vector<std::string> qubits; //!< The qubits
+        std::function<void()> function;  //!< What to run then
+    };
+
+    std::vector<Step> m_steps; //!< The steps, in the order in which they were added
+    std::size_t m_nRun{0};     //!< Number of steps that have run
+};
 
 /**
  * @ingroup quantum-tests
@@ -798,8 +862,21 @@ class QuantumOnlyNetworkTestCase : public TestCase
     {
         NodeContainer nodes;
         nodes.Create(2);
+        // The quantum channel is installed before the quantum stack: the Bell
+        // pair service must find the devices that the nodes have already.
+        QuantumChannelHelper().Install(nodes.Get(0), nodes.Get(1));
         QuantumNetStackHelper stack;
         Ptr<QuantumPhyEntity> qphyent = stack.Install(nodes, {"Alice", "Bob"});
+        uint32_t nPairs = 0;
+        nodes.Get(1)->GetObject<DistributeEprProtocol>()->TraceConnectWithoutContext(
+            "EprReceived",
+            Callback<void, const std::string&, const std::string&, const std::string&>(
+                [&](const std::string&, const std::string&, const std::string&) { ++nPairs; }));
+        Simulator::Schedule(Seconds(0),
+                            &DistributeEprProtocol::DistributeEpr,
+                            nodes.Get(0)->GetObject<DistributeEprProtocol>(),
+                            "Bob",
+                            std::pair<std::string, std::string>{"x", "y"});
         NS_TEST_EXPECT_MSG_EQ(qphyent->GetQuantumNode("Alice")->HasAddress(),
                               false,
                               "a node without a network stack has no address");
@@ -823,7 +900,16 @@ class QuantumOnlyNetworkTestCase : public TestCase
         Simulator::Schedule(Seconds(0.5), [=]() {
             qphyent->ApplyGate("Alice", QuantumGate::IDENTITY, {}, {"a"});
         });
+        // An application that sends no message needs no classical network.
+        bool ran = false;
+        Ptr<WaitingApplication> waiter = CreateObject<WaitingApplication>();
+        nodes.Get(0)->AddApplication(waiter);
+        waiter->Wait("Alice", {"a", "b"}, [&]() { ran = true; });
         Simulator::Run();
+        NS_TEST_EXPECT_MSG_EQ(ran, true, "an application runs without a classical network");
+        NS_TEST_EXPECT_MSG_EQ(nPairs,
+                              1,
+                              "the Bell pair service hears a device that was there before it");
         // Both qubits have dephased for 0.5 s with the default coherence time
         // of 1 s when the pair is read, and one had the default gate noise of
         // 200 us.
@@ -1011,9 +1097,425 @@ class TeleportationTestCase : public TestCase
         Simulator::Destroy();
     }
 
+    /**
+     * Check a chain of sampled teleportations in which each hop waits for the
+     * hop before it. A node can only teleport the qubit onward once it has
+     * it and has corrected it. The destination of a hop holds the qubit until
+     * then, and the source of the next hop, on the same node, waits for it.
+     * The first two hops start at time zero and Alice measures as soon as
+     * she can: without the hold, a node would measure a qubit that is not
+     * corrected yet. The last hop starts long after the hop before it has
+     * finished, and must then measure at its own start time.
+     */
+    void CheckChain()
+    {
+        const uint32_t nNodes = 4;
+        TestNetwork network(nNodes, TestNetwork::Noise::NONE);
+        Ptr<QuantumPhyEntity> qphyent = network.qphyent;
+        const Time lastStart = MilliSeconds(500);
+        uint32_t nFinished = 0;
+        // When the source of each hop sent its outcomes, that is, measured,
+        // and when the destination of each hop had corrected.
+        std::vector<Time> measured(nNodes - 1, Time::Max());
+        std::vector<Time> corrected(nNodes - 1, Time::Max());
+        Ptr<Application> previous;
+        Ptr<QuantumApplication> firstSource;
+        for (uint32_t hop = 0; hop + 1 < nNodes; ++hop)
+        {
+            network.Link(hop, hop + 1);
+            const std::string src = network.owners[hop];
+            const std::string dst = network.owners[hop + 1];
+            const std::string qubit = "Q" + std::to_string(hop);
+            const std::string next = "Q" + std::to_string(hop + 1);
+            TeleportationSourceHelper srcHelper(qphyent, src, dst);
+            srcHelper.SetAttribute(
+                "Qubits",
+                PairValue<StringValue, StringValue>({qubit, "A" + std::to_string(hop)}));
+            srcHelper.SetAttribute("Qubit", StringValue(next));
+            srcHelper.SetAttribute("LocalOperationDelay", TimeValue(Time(0)));
+            if (hop == 0)
+            {
+                srcHelper.SetAttribute("Input",
+                                       PointerValue(CreateObject<Qubit>(TEST_STATE, qubit)));
+            }
+            ApplicationContainer srcApp = srcHelper.Install();
+            if (hop == 0)
+            {
+                firstSource = DynamicCast<QuantumApplication>(srcApp.Get(0));
+            }
+            if (hop + 2 == nNodes)
+            {
+                srcApp.Start(lastStart);
+            }
+            srcApp.Get(0)->TraceConnectWithoutContext(
+                "Tx",
+                Callback<void, Ptr<const Packet>>(
+                    [&measured, hop](Ptr<const Packet>) { measured[hop] = Simulator::Now(); }));
+            TeleportationDestinationHelper dstHelper(qphyent, src, dst);
+            dstHelper.SetAttribute("Qubit", StringValue(next));
+            previous = dstHelper.Install().Get(0);
+            previous->TraceConnectWithoutContext("Finished",
+                                                 MakeBoundCallback(&CountFinished, &nFinished));
+            previous->TraceConnectWithoutContext(
+                "Finished",
+                Callback<void, Ptr<const QuantumApplication>>(
+                    [&corrected, hop](Ptr<const QuantumApplication>) {
+                        corrected[hop] = Simulator::Now();
+                    }));
+        }
+        Simulator::Stop(Seconds(1));
+        Simulator::Run();
+
+        NS_TEST_EXPECT_MSG_EQ(nFinished, nNodes - 1, "every hop of the chain finishes");
+        // The final state alone does not show a hop that measured too early:
+        // by chance the corrections that were skipped can cancel.
+        for (uint32_t hop = 1; hop + 1 < nNodes; ++hop)
+        {
+            NS_TEST_EXPECT_MSG_GT_OR_EQ(measured[hop],
+                                        corrected[hop - 1],
+                                        "hop " << hop << " measures the qubit only after hop "
+                                               << hop - 1 << " has corrected it");
+        }
+        NS_TEST_EXPECT_MSG_EQ(measured[nNodes - 2],
+                              lastStart,
+                              "a hop that starts after the hop before it has finished does "
+                              "not wait");
+        NS_TEST_EXPECT_MSG_EQ(DynamicCast<QuantumApplication>(previous)->IsFinished(),
+                              true,
+                              "an application says that it has finished");
+        NS_TEST_EXPECT_MSG_EQ(firstSource->IsFinished(),
+                              true,
+                              "the sending side of a hop finishes when it has sent its outcomes");
+        NS_TEST_EXPECT_MSG_LT(
+            Distance(qphyent->PeekDensityMatrix(QuantumPhyEntity::SIMULATOR_OWNER, {"Q3"}),
+                     DensityMatrix(TEST_STATE)),
+            TOLERANCE,
+            "a chain whose hops wait for one another delivers the state");
+        Simulator::Destroy();
+    }
+
+    /**
+     * Check the exact chain of teleportations over four nodes. The two nodes
+     * in the middle must fold the flags of the node before them into their
+     * own flags, or the last node corrects with the flags of one hop only.
+     */
+    void CheckAdaptedChain()
+    {
+        const uint32_t nNodes = 4;
+        TestNetwork network(nNodes, TestNetwork::Noise::NONE);
+        Ptr<QuantumPhyEntity> qphyent = network.qphyent;
+        Ptr<QuantumApplication> firstNode;
+        for (uint32_t i = 0; i + 1 < nNodes; ++i)
+        {
+            network.Link(i, i + 1);
+            TeleportationChainAdaptedHelper helper(qphyent,
+                                                   network.owners[i],
+                                                   network.owners[i + 1]);
+            helper.SetAttribute("Epr",
+                                PairValue<StringValue, StringValue>(
+                                    {"A" + std::to_string(i), "Q" + std::to_string(i + 1)}));
+            if (i == 0)
+            {
+                helper.SetAttribute("Input", PointerValue(CreateObject<Qubit>(TEST_STATE, "Q0")));
+            }
+            ApplicationContainer app = helper.Install();
+            if (i == 0)
+            {
+                firstNode = DynamicCast<QuantumApplication>(app.Get(0));
+            }
+        }
+        uint32_t nFinished = 0;
+        TeleportationChainAdaptedHelper lastHelper(qphyent, network.owners.back());
+        lastHelper.Install().Get(0)->TraceConnectWithoutContext(
+            "Finished",
+            MakeBoundCallback(&CountFinished, &nFinished));
+        // A node in the middle learns the name of its qubit from the message of
+        // the node before it, after 100 ms. The qubit arrives at the start.
+        bool heldBeforeNamed = false;
+        Simulator::Schedule(MilliSeconds(50), [&]() {
+            heldBeforeNamed =
+                qphyent->IsOwner("Owner1", {"Q1"}) && !qphyent->IsFree({"Q1"}, nullptr);
+        });
+        Simulator::Stop(Seconds(2));
+        Simulator::Run();
+
+        NS_TEST_EXPECT_MSG_EQ(heldBeforeNamed,
+                              true,
+                              "an application holds a qubit that was sent to it before it "
+                              "knows the name of the qubit");
+        NS_TEST_EXPECT_MSG_EQ(nFinished, 1, "the last node of the exact chain finishes");
+        NS_TEST_EXPECT_MSG_EQ(firstNode->IsFinished(),
+                              true,
+                              "a node of the exact chain finishes when it has sent its message");
+        NS_TEST_EXPECT_MSG_LT(
+            Distance(qphyent->PeekDensityMatrix(QuantumPhyEntity::SIMULATOR_OWNER, {"Q3"}),
+                     DensityMatrix(TEST_STATE)),
+            TOLERANCE,
+            "the exact chain delivers the state over two nodes in the middle");
+        Simulator::Destroy();
+    }
+
+    /**
+     * Check that a qubit is in use from its first moment at a node, by the
+     * application that it was sent to. The destination of the first of two
+     * hops starts late: its qubit arrives long before, and the second hop is
+     * ready to measure that qubit at once. The second hop must wait until
+     * the qubit is corrected, as if the destination had started in time.
+     */
+    void CheckLateStart()
+    {
+        TestNetwork network(3, TestNetwork::Noise::NONE);
+        Ptr<QuantumPhyEntity> qphyent = network.qphyent;
+        const Time firstMeasures = MilliSeconds(400);
+        Time corrected = Time::Max(); // When the first hop had corrected
+        Time measured = Time::Max();  // When the second hop measured
+        for (uint32_t hop = 0; hop < 2; ++hop)
+        {
+            network.Link(hop, hop + 1);
+            const std::string index = std::to_string(hop);
+            const std::string next = "Q" + std::to_string(hop + 1);
+            TeleportationSourceHelper srcHelper(qphyent,
+                                                network.owners[hop],
+                                                network.owners[hop + 1]);
+            srcHelper.SetAttribute("Qubits",
+                                   PairValue<StringValue, StringValue>({"Q" + index, "A" + index}));
+            srcHelper.SetAttribute("Qubit", StringValue(next));
+            // The first hop measures late; the second one is ready at once.
+            srcHelper.SetAttribute("LocalOperationDelay",
+                                   TimeValue(hop == 0 ? firstMeasures : Time(0)));
+            TeleportationDestinationHelper dstHelper(qphyent,
+                                                     network.owners[hop],
+                                                     network.owners[hop + 1]);
+            dstHelper.SetAttribute("Qubit", StringValue(next));
+            if (hop == 0)
+            {
+                srcHelper.SetAttribute("Input",
+                                       PointerValue(CreateObject<Qubit>(TEST_STATE, "Q0")));
+                srcHelper.Install();
+                ApplicationContainer dstApp = dstHelper.Install();
+                // Q1 arrives at the start; the outcomes arrive after 400 ms.
+                dstApp.Start(MilliSeconds(300));
+                dstApp.Get(0)->TraceConnectWithoutContext(
+                    "Finished",
+                    Callback<void, Ptr<const QuantumApplication>>(
+                        [&corrected](Ptr<const QuantumApplication>) {
+                            corrected = Simulator::Now();
+                        }));
+            }
+            else
+            {
+                srcHelper.Install().Get(0)->TraceConnectWithoutContext(
+                    "Tx",
+                    Callback<void, Ptr<const Packet>>(
+                        [&measured](Ptr<const Packet>) { measured = Simulator::Now(); }));
+                dstHelper.Install();
+            }
+        }
+        bool arrived = false;
+        bool heldForLate = false;
+        bool heldByMaker = false;
+        Simulator::Schedule(MilliSeconds(100), [&]() {
+            arrived = qphyent->IsOwner("Owner1", {"Q1"});
+            heldForLate = !qphyent->IsFree({"Q1"}, nullptr);
+            heldByMaker = !qphyent->IsFree({"Q0"}, nullptr) && !qphyent->IsFree({"A0"}, nullptr);
+        });
+        Simulator::Stop(Seconds(1));
+        Simulator::Run();
+
+        NS_TEST_EXPECT_MSG_EQ(arrived, true, "the qubit arrives before its application starts");
+        NS_TEST_EXPECT_MSG_EQ(heldForLate,
+                              true,
+                              "a qubit is in use by the application it was sent to, even "
+                              "before that application has started");
+        NS_TEST_EXPECT_MSG_EQ(heldByMaker,
+                              true,
+                              "a qubit is in use by the application that created it");
+        NS_TEST_EXPECT_MSG_GT_OR_EQ(corrected,
+                                    firstMeasures,
+                                    "the first hop corrects when its outcomes have arrived");
+        NS_TEST_EXPECT_MSG_GT_OR_EQ(measured,
+                                    corrected,
+                                    "the second hop measures the qubit only after the late "
+                                    "application has corrected it");
+        NS_TEST_EXPECT_MSG_LT(
+            Distance(qphyent->PeekDensityMatrix(QuantumPhyEntity::SIMULATOR_OWNER, {"Q2"}),
+                     DensityMatrix(TEST_STATE)),
+            TOLERANCE,
+            "a chain whose first destination starts late delivers the state");
+        Simulator::Destroy();
+    }
+
+    /**
+     * Check that the first node of an exact chain takes the qubit that it is
+     * to teleport when that qubit is the result of another protocol: a
+     * sampled teleportation delivers the qubit to the node, and the exact
+     * chain, which starts at the same time, must wait until it is corrected.
+     */
+    void CheckExactAfterSampled()
+    {
+        TestNetwork network(4, TestNetwork::Noise::NONE);
+        Ptr<QuantumPhyEntity> qphyent = network.qphyent;
+        const std::vector<std::string>& owners = network.owners;
+        for (uint32_t i = 0; i + 1 < owners.size(); ++i)
+        {
+            network.Link(i, i + 1);
+        }
+        // The sampled teleportation from the first node to the second one.
+        TeleportationSourceHelper srcHelper(qphyent, owners[0], owners[1]);
+        srcHelper.SetAttribute("Qubits", PairValue<StringValue, StringValue>({"Q0", "A0"}));
+        srcHelper.SetAttribute("Qubit", StringValue("Q1"));
+        srcHelper.SetAttribute("Input", PointerValue(CreateObject<Qubit>(TEST_STATE, "Q0")));
+        srcHelper.Install();
+        TeleportationDestinationHelper dstHelper(qphyent, owners[0], owners[1]);
+        dstHelper.SetAttribute("Qubit", StringValue("Q1"));
+        dstHelper.Install();
+        // The exact chain from the second node to the last one. Its input has
+        // a name and no state: it is a qubit that the node gets.
+        for (uint32_t i = 1; i + 1 < owners.size(); ++i)
+        {
+            TeleportationChainAdaptedHelper helper(qphyent, owners[i], owners[i + 1]);
+            helper.SetAttribute("Epr",
+                                PairValue<StringValue, StringValue>(
+                                    {"A" + std::to_string(i), "Q" + std::to_string(i + 1)}));
+            if (i == 1)
+            {
+                helper.SetAttribute("Input",
+                                    PointerValue(CreateObject<Qubit>(QuantumTensorData{}, "Q1")));
+            }
+            helper.Install();
+        }
+        uint32_t nFinished = 0;
+        TeleportationChainAdaptedHelper lastHelper(qphyent, owners.back());
+        lastHelper.Install().Get(0)->TraceConnectWithoutContext(
+            "Finished",
+            MakeBoundCallback(&CountFinished, &nFinished));
+        Simulator::Stop(Seconds(2));
+        Simulator::Run();
+
+        NS_TEST_EXPECT_MSG_EQ(nFinished, 1, "the exact chain behind a sampled hop finishes");
+        NS_TEST_EXPECT_MSG_LT(
+            Distance(qphyent->PeekDensityMatrix(QuantumPhyEntity::SIMULATOR_OWNER, {"Q3"}),
+                     DensityMatrix(TEST_STATE)),
+            TOLERANCE,
+            "an exact chain teleports the result of a sampled teleportation onward");
+        Simulator::Destroy();
+    }
+
+    /**
+     * Check two more cases of a qubit that a protocol holds. Two exact
+     * teleportations in a row: the first one corrects the qubit of the node
+     * in the middle on that node's behalf and holds it until then, so the
+     * second one, which is ready long before, must wait. And a sampled chain
+     * in which the destination of the first hop is stopped before its
+     * outcomes arrive, once before its qubit has arrived and once while it
+     * holds the qubit: the qubit will never be corrected, so the second hop
+     * must never measure it.
+     */
+    void CheckHolds()
+    {
+        {
+            TestNetwork network(3, TestNetwork::Noise::NONE);
+            Ptr<QuantumPhyEntity> qphyent = network.qphyent;
+            for (uint32_t hop = 0; hop < 2; ++hop)
+            {
+                // The qubit of the node in the middle arrives after 10 ms. The
+                // first teleportation acts after 100 ms and corrects it then;
+                // the second one is ready at once.
+                network.Link(hop, hop + 1)
+                    ->SetAttribute("Delay", TimeValue(MilliSeconds(hop == 0 ? 10 : 0)));
+                const std::string index = std::to_string(hop);
+                TeleportationAdaptedHelper helper(qphyent,
+                                                  network.owners[hop],
+                                                  network.owners[hop + 1]);
+                helper.SetAttribute(
+                    "Qubits",
+                    PairValue<StringValue, StringValue>({"Q" + index, "A" + index}));
+                helper.SetAttribute("Qubit", StringValue("Q" + std::to_string(hop + 1)));
+                helper.SetAttribute("LocalOperationDelay",
+                                    TimeValue(hop == 0 ? MilliSeconds(100) : Time(0)));
+                helper.SetAttribute("LastOwner", StringValue(network.owners.back()));
+                if (hop == 0)
+                {
+                    helper.SetAttribute("Input",
+                                        PointerValue(CreateObject<Qubit>(TEST_STATE, "Q0")));
+                }
+                helper.Install();
+            }
+            Simulator::Stop(Seconds(1));
+            Simulator::Run();
+            NS_TEST_EXPECT_MSG_LT(
+                Distance(qphyent->PeekDensityMatrix(QuantumPhyEntity::SIMULATOR_OWNER, {"Q2"}),
+                         DensityMatrix(TEST_STATE)),
+                TOLERANCE,
+                "the second exact teleportation waits for the qubit that the first one "
+                "corrects");
+            Simulator::Destroy();
+        }
+        for (const bool holdsWhenStopped : {false, true})
+        {
+            TestNetwork network(3, TestNetwork::Noise::NONE);
+            Ptr<QuantumPhyEntity> qphyent = network.qphyent;
+            network.Link(0, 1)->SetAttribute(
+                "Delay",
+                TimeValue(holdsWhenStopped ? Time(0) : MilliSeconds(200)));
+            network.Link(1, 2);
+            uint32_t nSent = 0;
+            for (uint32_t hop = 0; hop < 2; ++hop)
+            {
+                const std::string index = std::to_string(hop);
+                const std::string next = "Q" + std::to_string(hop + 1);
+                TeleportationSourceHelper srcHelper(qphyent,
+                                                    network.owners[hop],
+                                                    network.owners[hop + 1]);
+                srcHelper.SetAttribute(
+                    "Qubits",
+                    PairValue<StringValue, StringValue>({"Q" + index, "A" + index}));
+                srcHelper.SetAttribute("Qubit", StringValue(next));
+                TeleportationDestinationHelper dstHelper(qphyent,
+                                                         network.owners[hop],
+                                                         network.owners[hop + 1]);
+                dstHelper.SetAttribute("Qubit", StringValue(next));
+                if (hop == 0)
+                {
+                    srcHelper.SetAttribute("Input",
+                                           PointerValue(CreateObject<Qubit>(TEST_STATE, "Q0")));
+                    srcHelper.Install();
+                    // The outcomes arrive after 100 ms; the qubit arrives at
+                    // once or after 200 ms.
+                    dstHelper.Install().Stop(MilliSeconds(holdsWhenStopped ? 50 : 150));
+                }
+                else
+                {
+                    srcHelper.Install().Get(0)->TraceConnectWithoutContext(
+                        "Tx",
+                        MakeBoundCallback(&CountPacket, &nSent));
+                    dstHelper.Install();
+                }
+            }
+            Simulator::Stop(Seconds(1));
+            Simulator::Run();
+            NS_TEST_EXPECT_MSG_EQ(qphyent->IsOwner("Owner1", {"Q1"}),
+                                  true,
+                                  "the qubit of the stopped hop arrives");
+            NS_TEST_EXPECT_MSG_EQ(nSent,
+                                  0,
+                                  "the next hop does not measure a qubit that was never "
+                                  "corrected");
+            NS_TEST_EXPECT_MSG_EQ(qphyent->IsFree({"Q1"}, nullptr),
+                                  false,
+                                  "the qubit of a stopped protocol stays in use");
+            Simulator::Destroy();
+        }
+    }
+
     void DoRun() override
     {
         CheckAddresses();
+        CheckChain();
+        CheckAdaptedChain();
+        CheckHolds();
+        CheckLateStart();
+        CheckExactAfterSampled();
 
         // The source sends one message with its two outcomes. An application
         // that is stopped before that cancels the rest of its protocol.
@@ -1119,22 +1621,38 @@ class EntanglementSwappingTestCase : public TestCase
      * @param former The qubit that each node shares with the previous node.
      * @param latter The qubit that each node shares with the next node.
      * @param step Time between the distribution of one pair and the next.
+     * @param to Socket address of the application of the last node that the
+     *           qubit of that node is for; invalid if it is for no application.
      */
     static void DistributePairs(const TestNetwork& network,
                                 const std::vector<std::string>& former,
                                 const std::vector<std::string>& latter,
-                                Time step = Time(0))
+                                Time step = Time(0),
+                                const Address& to = Address())
     {
         for (uint32_t i = 0; i + 1 < N_NODES; ++i)
         {
             network.Link(i, i + 1, EPR_FIDELITY);
             Ptr<DistributeEprProtocol> distributor =
                 network.nodes.Get(i)->GetObject<DistributeEprProtocol>();
-            Simulator::Schedule(MilliSeconds(100) + i * step,
-                                &DistributeEprProtocol::DistributeEpr,
-                                distributor,
-                                network.owners[i + 1],
-                                std::pair<std::string, std::string>{latter[i], former[i + 1]});
+            const std::pair<std::string, std::string> pair{latter[i], former[i + 1]};
+            if (i + 2 == N_NODES && !to.IsInvalid())
+            {
+                Simulator::Schedule(MilliSeconds(100) + i * step,
+                                    &DistributeEprProtocol::DistributeEprTo,
+                                    distributor,
+                                    network.owners[i + 1],
+                                    pair,
+                                    to);
+            }
+            else
+            {
+                Simulator::Schedule(MilliSeconds(100) + i * step,
+                                    &DistributeEprProtocol::DistributeEpr,
+                                    distributor,
+                                    network.owners[i + 1],
+                                    pair);
+            }
         }
     }
 
@@ -1150,7 +1668,21 @@ class EntanglementSwappingTestCase : public TestCase
             // Sampled: every repeater measures and reports to the last node.
             TestNetwork network(N_NODES, TestNetwork::Noise::CHANNEL_ONLY, m_backend);
             Ptr<QuantumPhyEntity> qphyent = network.qphyent;
-            DistributePairs(network, former, latter);
+            Ptr<QuantumNode> lastNode = qphyent->GetQuantumNode(network.owners.back());
+            // The qubit of the last node is sent to the application there,
+            // which corrects it at the end.
+            DistributePairs(network,
+                            former,
+                            latter,
+                            Time(0),
+                            lastNode->GetServiceAddress(QuantumService::ENTANGLEMENT_SWAP));
+            // The pairs are sent at 100 ms, and the first repeater reports at 200 ms.
+            bool heldFromArrival = false;
+            Simulator::Schedule(MilliSeconds(150), [&]() {
+                heldFromArrival = qphyent->IsOwner(network.owners.back(), {former.back()}) &&
+                                  !qphyent->IsFree({former.back()}, nullptr);
+            });
+            ApplicationContainer repeaters;
             for (uint32_t i = 1; i + 1 < N_NODES; ++i)
             {
                 EntanglementSwapSourceHelper srcHelper(qphyent,
@@ -1158,19 +1690,37 @@ class EntanglementSwappingTestCase : public TestCase
                                                        network.owners.back());
                 srcHelper.SetAttribute("Qubits",
                                        PairValue<StringValue, StringValue>({former[i], latter[i]}));
-                srcHelper.Install().Start(MilliSeconds(uint64_t{200} * i));
+                ApplicationContainer repeater = srcHelper.Install();
+                repeater.Start(MilliSeconds(uint64_t{200} * i));
+                repeaters.Add(repeater);
             }
-            Ptr<QuantumNode> lastNode = qphyent->GetQuantumNode(network.owners.back());
             EntanglementSwapDestinationHelper dstHelper(qphyent, lastNode);
             dstHelper.SetAttribute("Qubit", StringValue(former.back()));
             dstHelper.SetAttribute("Count", UintegerValue(N_NODES - 2));
             dstHelper.Install();
             Simulator::Stop(Seconds(2));
             Simulator::Run();
+            NS_TEST_EXPECT_MSG_EQ(heldFromArrival,
+                                  true,
+                                  "the application of the last node holds the qubit that a "
+                                  "script sent to it, from its arrival on");
+            NS_TEST_EXPECT_MSG_EQ(qphyent->IsFree({former.back()}, nullptr),
+                                  true,
+                                  "and frees it once it is corrected");
             NS_TEST_EXPECT_MSG_EQ_TOL(qphyent->CalculateFidelity(finalPair),
                                       expected,
                                       TOLERANCE,
                                       "sampled swapping matches the closed formula");
+            NS_TEST_EXPECT_MSG_EQ(DynamicCast<QuantumApplication>(repeaters.Get(0))->IsFinished(),
+                                  true,
+                                  "a repeater finishes when it has sent its outcomes");
+            for (uint32_t i = 1; i + 1 < N_NODES; ++i)
+            {
+                NS_TEST_EXPECT_MSG_EQ(
+                    qphyent->GetQuantumNode(network.owners[i])->GetQuantumMemory()->GetSize(),
+                    0,
+                    "a repeater discards the qubits it has measured");
+            }
             Simulator::Destroy();
         }
         {
@@ -1361,7 +1911,7 @@ class DistillationTestCase : public TestCase
                     DynamicCast<DistillationDestinationApplication>(dstHelper.Install().Get(0));
                 Simulator::Stop(Seconds(10));
                 Simulator::Run();
-                aliceDone = alice->IsDone() && bob->IsDone();
+                aliceDone = alice->IsFinished() && bob->IsFinished();
                 aliceWon = alice->IsSuccessful();
                 bobWon = bob->IsSuccessful();
             }
@@ -1398,6 +1948,7 @@ class DistillationTestCase : public TestCase
                             AttributeContainerValue<StringValue>(NameQubits(nPairs, "B")));
         helper.SetAttribute("FlagQubit", StringValue("Flag"));
         ApplicationContainer apps = helper.Install();
+        DistillationNestedAdaptedHelper(network.qphyent, "Owner1").Install();
         ExactResult result;
         apps.Get(0)->TraceConnectWithoutContext(
             "Finished",
@@ -1408,8 +1959,149 @@ class DistillationTestCase : public TestCase
         return result;
     }
 
+    /**
+     * Check that the exact nested distillation follows the timetable of the
+     * sampled one. With memory noise the result depends on when each step
+     * happens, so the two protocols must finish at the same time, and every
+     * sampled run in which all rounds succeed must end with the exact
+     * fidelity. The messages of the two have the same size, hence the same
+     * delay.
+     */
+    void CheckTimetable()
+    {
+        const uint32_t nPairs = 4;
+        const TimeValue interval(MilliSeconds(50));
+        const UintegerValue packetSize(256);
+        const AttributeContainerValue<StringValue> srcQubits(NameQubits(nPairs, "A"));
+        const AttributeContainerValue<StringValue> dstQubits(NameQubits(nPairs, "B"));
+        using FinishedSink = Callback<void, Ptr<const QuantumApplication>>;
+
+        Time exactFinished;
+        double exactFidelity = -1;
+        {
+            TestNetwork network(2, TestNetwork::Noise::DEFAULT);
+            Ptr<QuantumPhyEntity> qphyent = network.qphyent;
+            network.Link(0, 1, EPR_FIDELITY);
+            DistillationNestedAdaptedHelper helper(qphyent, "Owner0", "Owner1");
+            helper.SetAttribute("SrcQubits", srcQubits);
+            helper.SetAttribute("DstQubits", dstQubits);
+            helper.SetAttribute("StepInterval", interval);
+            helper.SetAttribute("PacketSize", packetSize);
+            ApplicationContainer alice = helper.Install();
+            DistillationNestedAdaptedHelper bobHelper(qphyent, "Owner1");
+            bobHelper.SetAttribute("PacketSize", packetSize);
+            Ptr<QuantumApplication> bob =
+                DynamicCast<QuantumApplication>(bobHelper.Install().Get(0));
+            // Bob learns the names of his qubits from Alice's announcement of
+            // the first round, after 100 ms. The first qubit arrives at the start.
+            bool heldBeforeNamed = false;
+            Simulator::Schedule(MilliSeconds(25), [&]() {
+                heldBeforeNamed =
+                    qphyent->IsOwner("Owner1", {"B0"}) && !qphyent->IsFree({"B0"}, nullptr);
+            });
+            // The first of the three rounds is announced after 100 ms and the
+            // second one after 250 ms.
+            bool heldBetweenRounds = false;
+            Simulator::Schedule(MilliSeconds(125),
+                                [&]() { heldBetweenRounds = !qphyent->IsFree({"B0"}, nullptr); });
+            alice.Get(0)->TraceConnectWithoutContext(
+                "Finished",
+                FinishedSink([&](Ptr<const QuantumApplication>) {
+                    exactFinished = Simulator::Now();
+                    qphyent->PostSelect("Owner0", "Flag", 1);
+                    exactFidelity = qphyent->CalculateFidelity({"A0", "B0"});
+                }));
+            Simulator::Stop(Seconds(10));
+            Simulator::Run();
+            NS_TEST_EXPECT_MSG_EQ(heldBeforeNamed,
+                                  true,
+                                  "Bob's application holds a qubit that was sent to it before "
+                                  "it knows the name of the qubit");
+            NS_TEST_EXPECT_MSG_EQ(heldBetweenRounds,
+                                  true,
+                                  "Bob's side of the exact protocol is not over between two "
+                                  "rounds");
+            NS_TEST_EXPECT_MSG_EQ(bob->IsFinished(),
+                                  true,
+                                  "Bob's side of the exact protocol finishes with the last round");
+            NS_TEST_EXPECT_MSG_EQ(qphyent->IsFree({"B0"}, nullptr),
+                                  true,
+                                  "and frees his qubit of the distilled pair");
+            Simulator::Destroy();
+        }
+        NS_TEST_EXPECT_MSG_EQ(exactFinished.IsStrictlyPositive(),
+                              true,
+                              "the exact protocol finishes");
+
+        uint32_t nSuccess = 0;
+        for (uint32_t run = 0; run < 24; ++run)
+        {
+            TestNetwork network(2, TestNetwork::Noise::DEFAULT, TENSOR_NETWORK, 1 + 16 * run);
+            Ptr<QuantumPhyEntity> qphyent = network.qphyent;
+            network.Link(0, 1, EPR_FIDELITY);
+            DistillationNestedSourceHelper srcHelper(qphyent, "Owner0", "Owner1");
+            srcHelper.SetAttribute("SrcQubits", srcQubits);
+            srcHelper.SetAttribute("DstQubits", dstQubits);
+            srcHelper.SetAttribute("StepInterval", interval);
+            srcHelper.SetAttribute("PacketSize", packetSize);
+            Ptr<DistillationNestedSourceApplication> alice =
+                DynamicCast<DistillationNestedSourceApplication>(srcHelper.Install().Get(0));
+            DistillationNestedDestinationHelper dstHelper(qphyent, "Owner0", "Owner1");
+            dstHelper.SetAttribute("PacketSize", packetSize);
+            Ptr<QuantumApplication> bob =
+                DynamicCast<QuantumApplication>(dstHelper.Install().Get(0));
+            bool heldBetweenRounds = false;
+            Simulator::Schedule(MilliSeconds(125),
+                                [&]() { heldBetweenRounds = !qphyent->IsFree({"B0"}, nullptr); });
+            Time finished;
+            double fidelity = -1;
+            alice->TraceConnectWithoutContext("Finished",
+                                              FinishedSink([&](Ptr<const QuantumApplication>) {
+                                                  finished = Simulator::Now();
+                                                  fidelity =
+                                                      qphyent->CalculateFidelity({"A0", "B0"});
+                                              }));
+            Simulator::Stop(Seconds(10));
+            Simulator::Run();
+            NS_TEST_EXPECT_MSG_EQ(heldBetweenRounds,
+                                  true,
+                                  "Bob's side of the sampled protocol is not over between two "
+                                  "rounds, run "
+                                      << run);
+            NS_TEST_EXPECT_MSG_EQ(bob->IsFinished(),
+                                  true,
+                                  "Bob's side of the sampled protocol finishes with the last "
+                                  "round, run "
+                                      << run);
+            NS_TEST_EXPECT_MSG_EQ(qphyent->IsFree({"B0"}, nullptr),
+                                  true,
+                                  "and frees his qubit of the pair that is left, run " << run);
+            NS_TEST_EXPECT_MSG_EQ(finished,
+                                  exactFinished,
+                                  "the sampled and the exact protocol finish at the same time, "
+                                  "run "
+                                      << run);
+            if (alice->IsSuccessful())
+            {
+                ++nSuccess;
+                NS_TEST_EXPECT_MSG_EQ_TOL(fidelity,
+                                          exactFidelity,
+                                          TOLERANCE,
+                                          "a successful sampled run ends with the exact "
+                                          "fidelity, run "
+                                              << run);
+            }
+            Simulator::Destroy();
+        }
+        // All three rounds succeed in more than half of the runs on average,
+        // so 24 runs without one success do not happen.
+        NS_TEST_EXPECT_MSG_GT(nSuccess, 0, "some sampled run succeeds");
+    }
+
     void DoRun() override
     {
+        CheckTimetable();
+
         // One round on two Werner pairs, then a second level on two such results.
         const double error = (1 - EPR_FIDELITY) / 3;
         const BellDiagonal werner{EPR_FIDELITY, error, error, error};
@@ -1888,13 +2580,12 @@ class QuantumChannelTestCase : public TestCase
         bob->TraceConnectWithoutContext("Rx", QubitSink([&](const std::string&, Ptr<const Packet>) {
                                             received = Simulator::Now();
                                         }));
+        Ptr<WaitingApplication> waiter = CreateObject<WaitingApplication>();
+        network.nodes.Get(1)->AddApplication(waiter);
+        waiter->Wait("Owner1", {"b"}, [&]() { owned = Simulator::Now(); });
         Simulator::Schedule(MilliSeconds(1), [&]() {
             qphyent->GenerateQubitsPure("Owner0", QuantumState::BELL, {"a", "b"});
             alice->SendQubit("b");
-            qphyent->WhenOwned(
-                "Owner1",
-                {"b"},
-                Ptr<EventImpl>(MakeEvent([&]() { owned = Simulator::Now(); }), false));
         });
         Simulator::Schedule(MilliSeconds(6), [&]() {
             heldOnTheWay = qphyent->IsOwner("Owner0", {"b"}) || qphyent->IsOwner("Owner1", {"b"}) ||
@@ -1907,7 +2598,7 @@ class QuantumChannelTestCase : public TestCase
         NS_TEST_EXPECT_MSG_EQ(received,
                               MilliSeconds(1) + delay,
                               "the qubit arrives after the delay of the channel");
-        NS_TEST_EXPECT_MSG_EQ(owned, received, "an event that waits for the qubit runs on arrival");
+        NS_TEST_EXPECT_MSG_EQ(owned, received, "a step that waits for the qubit runs on arrival");
         NS_TEST_EXPECT_MSG_EQ(heldOnTheWay, false, "nobody holds a qubit that is on its way");
         NS_TEST_EXPECT_MSG_EQ(qphyent->IsOwner("Owner1", {"b"}),
                               true,
@@ -2014,6 +2705,10 @@ class QuantumChannelTestCase : public TestCase
             NS_TEST_EXPECT_MSG_EQ(qphyent->IsOwner("Owner1", {"B0"}),
                                   true,
                                   "the qubit arrives all the same");
+            NS_TEST_EXPECT_MSG_EQ(qphyent->IsFree({"B0"}, nullptr),
+                                  false,
+                                  "a qubit whose protocol stopped before the correction stays "
+                                  "held");
         }
         else
         {
@@ -2025,6 +2720,9 @@ class QuantumChannelTestCase : public TestCase
                 0,
                 TOLERANCE,
                 "teleportation works when the outcomes overtake the qubit");
+            NS_TEST_EXPECT_MSG_EQ(qphyent->IsFree({"B0"}, nullptr),
+                                  true,
+                                  "a protocol that has finished holds nothing");
         }
         Simulator::Destroy();
     }
@@ -2077,11 +2775,10 @@ class QuantumChannelTestCase : public TestCase
     }
 
     /**
-     * Check that nothing arrives when a qubit is discarded on its way, and
-     * that a simulation can send a qubit of its own through a device that the
-     * Bell pair service uses as well.
+     * Check that a simulation can send a qubit of its own through a device
+     * that the Bell pair service uses as well.
      */
-    void CheckLostAndForeignQubits()
+    void CheckForeignQubits()
     {
         TestNetwork network(2, TestNetwork::Noise::NONE);
         Ptr<QuantumPhyEntity> qphyent = network.qphyent;
@@ -2097,7 +2794,6 @@ class QuantumChannelTestCase : public TestCase
         uint32_t packetSize = 0;
         Ptr<Packet> mine = Create<Packet>(3);
         bool copied = false;
-        bool waited = false;
         network.nodes.Get(1)->GetObject<DistributeEprProtocol>()->TraceConnectWithoutContext(
             "EprReceived",
             Callback<void, const std::string&, const std::string&, const std::string&>(
@@ -2117,25 +2813,18 @@ class QuantumChannelTestCase : public TestCase
                 }
             }));
         Simulator::Schedule(MilliSeconds(1), [&]() {
-            // A pair of the service; a pair whose travelling half is discarded
-            // on the way; and a qubit of the simulation, with a packet that
-            // is no message of the module.
+            // A pair of the service, and a qubit of the simulation with a
+            // packet that is no message of the module.
             service->DistributeEpr("Owner1", {"a0", "b0"});
-            service->DistributeEpr("Owner1", {"a1", "b1"});
-            qphyent->WhenOwned("Owner1",
-                               {"b1"},
-                               Ptr<EventImpl>(MakeEvent([&]() { waited = true; }), false));
             qphyent->GenerateQubitsPure("Owner0", QuantumState::KET_0, {"mine"});
             alice->SendQubit("mine", mine);
         });
-        Simulator::Schedule(MilliSeconds(6), [=]() { qphyent->PartialTrace({"b1"}); });
         Simulator::Stop(Seconds(1));
         Simulator::Run();
 
         NS_TEST_EXPECT_MSG_EQ((arrived == std::vector<std::string>{"b0", "mine"}),
                               true,
-                              "a qubit that was discarded on its way does not arrive");
-        NS_TEST_EXPECT_MSG_EQ(waited, false, "an event that waits for it does not run");
+                              "both qubits arrive, in the order in which they were sent");
         NS_TEST_EXPECT_MSG_EQ(nPairs,
                               1,
                               "the service reports its own pair, not the qubit of the simulation");
@@ -2146,10 +2835,16 @@ class QuantumChannelTestCase : public TestCase
     }
 
     /**
-     * Check when an event that waits for qubits runs. A node that creates a
-     * pair and sends one half in the same event never holds both. The
-     * simulator reaches all qubits of two links when the last one has
-     * arrived, also when the links are served one after the other.
+     * Check when a step that waits for qubits runs, and where. A node that
+     * creates a pair and sends one half in the same event never holds both.
+     * The simulator reaches all qubits of two links when the last one has
+     * arrived, also when the links are served one after the other. A step
+     * runs on the node of its application, whichever node the qubit arrived
+     * at, and steps that become ready together run in the order in which
+     * they were scheduled. An application that stops at the moment its qubit
+     * appears does not run the step. The Store trace source reports every
+     * qubit that enters a memory, and a pair is complete when its first qubit
+     * is reported.
      */
     void CheckWaiting()
     {
@@ -2161,22 +2856,49 @@ class QuantumChannelTestCase : public TestCase
         const std::string simulator = QuantumPhyEntity::SIMULATOR_OWNER;
         const std::vector<std::string> all{"a0", "b0", "a1", "b1"};
 
+        // This event is scheduled before the applications exist, so at 200 ms
+        // it runs before the event that stops an application at 200 ms.
+        Simulator::Schedule(MilliSeconds(200), [=]() {
+            qphyent->GenerateQubitsPure("Owner2", QuantumState::KET_0, {"c"});
+        });
+
         bool senderHeldBoth = false;
         uint32_t nRuns = 0;
         Time reached = Time::Max();
         bool reachable = false;
-        // Both events wait from the start, before any qubit exists.
-        qphyent->WhenOwned("Owner0",
-                           {"a0", "b0"},
-                           Ptr<EventImpl>(MakeEvent([&]() { senderHeldBoth = true; }), false));
-        qphyent->WhenOwned(simulator,
-                           all,
-                           Ptr<EventImpl>(MakeEvent([&]() {
-                                              ++nRuns;
-                                              reached = Simulator::Now();
-                                              reachable = qphyent->IsOwner(simulator, all);
-                                          }),
-                                          false));
+        uint32_t context = Simulator::NO_CONTEXT;
+        std::vector<int> order;
+        bool stoppedRan = false;
+        uint32_t nStored = 0;
+        bool pairComplete = false;
+        qphyent->TraceConnectWithoutContext(
+            "Store",
+            Callback<void, const std::string&, const std::string&>(
+                [&](const std::string& owner, const std::string& qubit) {
+                    ++nStored;
+                    if (qubit == "a0")
+                    {
+                        pairComplete = qphyent->IsOwner(owner, {"a0", "b0"});
+                    }
+                }));
+        // All steps wait from the start, before any qubit exists. The last
+        // qubit arrives at node 2; the application that waits for it is on
+        // node 0.
+        Ptr<WaitingApplication> first = CreateObject<WaitingApplication>();
+        network.nodes.Get(0)->AddApplication(first);
+        first->Wait("Owner0", {"a0", "b0"}, [&]() { senderHeldBoth = true; });
+        first->Wait(simulator, all, [&]() {
+            ++nRuns;
+            reached = Simulator::Now();
+            reachable = qphyent->IsOwner(simulator, all);
+            context = Simulator::GetContext();
+        });
+        first->Wait("Owner1", {"b0"}, [&]() { order.push_back(1); });
+        first->Wait("Owner1", {"b0"}, [&]() { order.push_back(2); });
+        Ptr<WaitingApplication> stopped = CreateObject<WaitingApplication>();
+        network.nodes.Get(2)->AddApplication(stopped);
+        stopped->Wait("Owner2", {"c"}, [&]() { stoppedRan = true; });
+        stopped->SetStopTime(MilliSeconds(200));
         Simulator::Schedule(MilliSeconds(100),
                             &DistributeEprProtocol::DistributeEpr,
                             network.nodes.Get(0)->GetObject<DistributeEprProtocol>(),
@@ -2193,11 +2915,86 @@ class QuantumChannelTestCase : public TestCase
         NS_TEST_EXPECT_MSG_EQ(senderHeldBoth,
                               false,
                               "a node does not hold a qubit that it sends in the same event");
-        NS_TEST_EXPECT_MSG_EQ(nRuns, 1, "an event that waits runs once");
+        NS_TEST_EXPECT_MSG_EQ(nRuns, 1, "a step that waits runs once");
         NS_TEST_EXPECT_MSG_EQ(reached,
                               MilliSeconds(300) + delay,
                               "the simulator reaches the qubits when the last one has arrived");
         NS_TEST_EXPECT_MSG_EQ(reachable, true, "and all of them are reachable then");
+        NS_TEST_EXPECT_MSG_EQ(context,
+                              network.nodes.Get(0)->GetId(),
+                              "a step runs on the node of its application");
+        NS_TEST_EXPECT_MSG_EQ((order == std::vector<int>{1, 2}),
+                              true,
+                              "steps that become ready together run in the order of scheduling");
+        NS_TEST_EXPECT_MSG_EQ(stoppedRan,
+                              false,
+                              "an application that stops when its qubit appears does not run "
+                              "the step");
+        NS_TEST_EXPECT_MSG_EQ(nStored,
+                              7,
+                              "Store fires for each qubit that is created and for each that "
+                              "arrives");
+        NS_TEST_EXPECT_MSG_EQ(pairComplete,
+                              true,
+                              "a pair is complete when its first qubit is reported");
+        Simulator::Destroy();
+    }
+
+    /**
+     * Check that a waiting step takes its qubits. Two applications of a node
+     * wait for the same free qubit: the first one gets it, and the second one
+     * gets it when the first one has finished.
+     */
+    void CheckTaking()
+    {
+        TestNetwork network(2, TestNetwork::Noise::NONE);
+        Ptr<QuantumPhyEntity> qphyent = network.qphyent;
+        const Time qAppears = MilliSeconds(100);
+        const Time rAppears = MilliSeconds(300);
+        Simulator::Schedule(qAppears, [=]() {
+            qphyent->GenerateQubitsPure("Owner0", QuantumState::KET_0, {"q"});
+        });
+        Simulator::Schedule(rAppears, [=]() {
+            qphyent->GenerateQubitsPure("Owner0", QuantumState::KET_0, {"r"});
+        });
+        Time firstTook = Time::Max();
+        Time secondTook = Time::Max();
+        bool freeBefore = false;
+        Simulator::Schedule(MilliSeconds(50),
+                            [&]() { freeBefore = qphyent->IsFree({"q"}, nullptr); });
+        Ptr<WaitingApplication> first = CreateObject<WaitingApplication>();
+        network.nodes.Get(0)->AddApplication(first);
+        first->Wait("Owner0", {"q"}, [&]() { firstTook = Simulator::Now(); });
+        // The first application has finished when its second step has run.
+        first->Wait("Owner0", {"q", "r"}, []() {});
+        // A sink of Finished is code of the script: the qubit that it creates
+        // is not a qubit of the protocol that has finished.
+        first->TraceConnectWithoutContext(
+            "Finished",
+            Callback<void, Ptr<const QuantumApplication>>([=](Ptr<const QuantumApplication>) {
+                qphyent->GenerateQubitsPure("Owner0", QuantumState::KET_0, {"s"});
+            }));
+        Ptr<WaitingApplication> second = CreateObject<WaitingApplication>();
+        network.nodes.Get(0)->AddApplication(second);
+        second->Wait("Owner0", {"q"}, [&]() { secondTook = Simulator::Now(); });
+        Simulator::Stop(Seconds(1));
+        Simulator::Run();
+
+        NS_TEST_EXPECT_MSG_EQ(freeBefore,
+                              true,
+                              "nobody holds a qubit that does not exist yet, whoever waits for it");
+        NS_TEST_EXPECT_MSG_EQ(firstTook, qAppears, "the first application takes the free qubit");
+        NS_TEST_EXPECT_MSG_EQ(secondTook,
+                              rAppears,
+                              "the second application gets the qubit when the first one has "
+                              "finished, not when the qubit appears");
+        NS_TEST_EXPECT_MSG_EQ(qphyent->IsFree({"r"}, nullptr),
+                              true,
+                              "an application that has finished holds nothing");
+        NS_TEST_EXPECT_MSG_EQ(qphyent->IsFree({"s"}, nullptr),
+                              true,
+                              "nobody holds a qubit that a script creates when a protocol "
+                              "finishes");
         Simulator::Destroy();
     }
 
@@ -2209,8 +3006,9 @@ class QuantumChannelTestCase : public TestCase
         CheckSlowChannel(false);
         CheckSlowChannel(true);
         CheckMemories();
-        CheckLostAndForeignQubits();
+        CheckForeignQubits();
         CheckWaiting();
+        CheckTaking();
     }
 };
 

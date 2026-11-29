@@ -111,13 +111,7 @@ QuantumNetDevice::ReceiveQubit(const std::string& qubit, Ptr<Packet> packet)
     NS_ABORT_MSG_UNLESS(quantumNode,
                         "A quantum device must be on a quantum node; see QuantumNetStackHelper");
     // The channel acts on the qubit, and the qubit enters the memory.
-    if (!quantumNode->GetQuantumPhyEntity()->AcceptQubit(quantumNode->GetOwner(), qubit, m_channel))
-    {
-        NS_LOG_INFO("At " << Simulator::Now().As(Time::S) << " the qubit " << qubit
-                          << " does not reach " << quantumNode->GetOwner()
-                          << ": it was discarded on the way");
-        return;
-    }
+    quantumNode->GetQuantumPhyEntity()->AcceptQubit(quantumNode->GetOwner(), qubit, m_channel);
     NS_LOG_INFO("At " << Simulator::Now().As(Time::S) << " " << quantumNode->GetOwner()
                       << " receives the qubit " << qubit);
     m_rxTrace(qubit, packet);

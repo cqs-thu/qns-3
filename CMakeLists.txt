@@ -105,6 +105,14 @@ set_source_files_properties(
              SKIP_PRECOMPILE_HEADERS ON
 )
 
+# The tests that run an example program need the examples.
+set(example_as_test_suite)
+if(${ENABLE_EXAMPLES})
+  set(example_as_test_suite
+      test/quantum-refusal-test-suite.cc
+  )
+endif()
+
 build_lib(
   LIBNAME quantum
   SOURCE_FILES helper/distillation-helper.cc
@@ -136,7 +144,6 @@ build_lib(
                model/quantum-channel.cc
                model/quantum-error-model.cc
                model/quantum-memory.cc
-               model/quantum-messenger.cc
                model/quantum-net-device.cc
                model/quantum-node.cc
                model/quantum-operation.cc
@@ -178,7 +185,6 @@ build_lib(
                model/quantum-channel.h
                model/quantum-error-model.h
                model/quantum-memory.h
-               model/quantum-messenger.h
                model/quantum-net-device.h
                model/quantum-node.h
                model/quantum-operation.h
@@ -195,4 +201,5 @@ build_lib(
                     exatn::exatn
                     ${quantum_gpu_libraries}
   TEST_SOURCES test/quantum-test-suite.cc
+               ${example_as_test_suite}
 )

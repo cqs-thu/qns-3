@@ -112,15 +112,33 @@ main(int argc, char* argv[])
         latter.push_back(i + 1 == nNodes ? "" : owners[i] + "_Latter");
     }
 
-    // Every node but the last one shares a Bell pair with the next node.
+    // Every node but the last one shares a Bell pair with the next node. A
+    // repeater can use its qubits as they are. The qubit of the last node is
+    // not ready before it is corrected, so it is sent to the application
+    // there, which holds it from its arrival until then.
+    const Address dstAddress = qphyent->GetQuantumNode(owners.back())
+                                   ->GetServiceAddress(QuantumService::ENTANGLEMENT_SWAP);
     for (uint32_t i = 0; i + 1 < nNodes; ++i)
     {
         Ptr<DistributeEprProtocol> distributor = nodes.Get(i)->GetObject<DistributeEprProtocol>();
-        Simulator::Schedule(MilliSeconds(100),
-                            &DistributeEprProtocol::DistributeEpr,
-                            distributor,
-                            owners[i + 1],
-                            std::pair<std::string, std::string>{latter[i], former[i + 1]});
+        const std::pair<std::string, std::string> pair{latter[i], former[i + 1]};
+        if (i + 2 == nNodes)
+        {
+            Simulator::Schedule(MilliSeconds(100),
+                                &DistributeEprProtocol::DistributeEprTo,
+                                distributor,
+                                owners[i + 1],
+                                pair,
+                                dstAddress);
+        }
+        else
+        {
+            Simulator::Schedule(MilliSeconds(100),
+                                &DistributeEprProtocol::DistributeEpr,
+                                distributor,
+                                owners[i + 1],
+                                pair);
+        }
     }
 
     // The repeaters measure one after another and report to the last node.
@@ -142,8 +160,7 @@ main(int argc, char* argv[])
                           qphyent,
                           std::pair<std::string, std::string>{latter.front(), former.back()}));
 
-    // The report stops the simulation; this is only a deadline.
-    Simulator::Stop(Hours(1));
+    // The report stops the simulation.
     Simulator::Run();
     NS_ABORT_MSG_UNLESS(g_finished, "The protocol did not finish");
 

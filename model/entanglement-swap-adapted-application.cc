@@ -82,18 +82,11 @@ EntanglementSwapAdaptedApplication::EntanglementSwapping()
     const std::string lastQubit = m_qubitsFormer[nNodes - 1];
 
     // The ancillas accumulate the parity of the X and Z flags of all repeaters.
+    const std::string simulator = QuantumPhyEntity::SIMULATOR_OWNER;
     const std::string flagX = qphyent->AllocAncillaQubit();
     const std::string flagZ = qphyent->AllocAncillaQubit();
-    ScheduleNow(&QuantumPhyEntity::GenerateQubitsPure,
-                qphyent,
-                QuantumPhyEntity::SIMULATOR_OWNER,
-                QuantumState::KET_0,
-                std::vector<std::string>{flagX});
-    ScheduleNow(&QuantumPhyEntity::GenerateQubitsPure,
-                qphyent,
-                QuantumPhyEntity::SIMULATOR_OWNER,
-                QuantumState::KET_0,
-                std::vector<std::string>{flagZ});
+    qphyent->GenerateQubitsPure(simulator, QuantumState::KET_0, {flagX});
+    qphyent->GenerateQubitsPure(simulator, QuantumState::KET_0, {flagZ});
 
     for (std::size_t rank = 1; rank + 1 < nNodes; ++rank)
     {
@@ -101,59 +94,36 @@ EntanglementSwapAdaptedApplication::EntanglementSwapping()
         const std::string latter = m_qubitsLatter[rank];
 
         // Rotate the two qubits of the repeater into the Bell basis.
-        ScheduleNow(&QuantumPhyEntity::ApplyGate,
-                    qphyent,
-                    QuantumPhyEntity::SIMULATOR_OWNER,
-                    QuantumGate::CNOT,
-                    QuantumTensorData{},
-                    std::vector<std::string>{latter, former});
-        ScheduleNow(&QuantumPhyEntity::ApplyGate,
-                    qphyent,
-                    QuantumPhyEntity::SIMULATOR_OWNER,
-                    QuantumGate::HADAMARD,
-                    QuantumTensorData{},
-                    std::vector<std::string>{former});
+        qphyent->ApplyGate(simulator, QuantumGate::CNOT, {}, {latter, former});
+        qphyent->ApplyGate(simulator, QuantumGate::HADAMARD, {}, {former});
 
         // Fold its flags into the ancillas, then discard its qubits.
-        ScheduleNow(&QuantumPhyEntity::ApplyGate,
-                    qphyent,
-                    QuantumPhyEntity::SIMULATOR_OWNER,
-                    QuantumGate::CNOT,
-                    QuantumTensorData{},
-                    std::vector<std::string>{flagX, latter});
-        ScheduleNow(&QuantumPhyEntity::PartialTrace, qphyent, std::vector<std::string>{latter});
-        ScheduleNow(&QuantumPhyEntity::ApplyGate,
-                    qphyent,
-                    QuantumPhyEntity::SIMULATOR_OWNER,
-                    QuantumGate::CNOT,
-                    QuantumTensorData{},
-                    std::vector<std::string>{flagZ, former});
-        ScheduleNow(&QuantumPhyEntity::PartialTrace, qphyent, std::vector<std::string>{former});
+        qphyent->ApplyGate(simulator, QuantumGate::CNOT, {}, {flagX, latter});
+        qphyent->PartialTrace({latter});
+        qphyent->ApplyGate(simulator, QuantumGate::CNOT, {}, {flagZ, former});
+        qphyent->PartialTrace({former});
     }
 
     // The corrections of the last node, controlled by the ancillas.
     const std::string owner = GetOwner();
-    ScheduleNow(&QuantumPhyEntity::ApplyControlledOperation,
-                qphyent,
-                owner,
-                QuantumGate::PAULI_X,
-                QuantumGate::CNOT,
-                QuantumTensorData{},
-                std::vector<std::string>{flagX},
-                std::vector<std::string>{lastQubit});
-    ScheduleNow(&QuantumPhyEntity::PartialTrace, qphyent, std::vector<std::string>{flagX});
-    ScheduleNow(&QuantumPhyEntity::ApplyControlledOperation,
-                qphyent,
-                owner,
-                QuantumGate::PAULI_Z,
-                QuantumGate::CZ,
-                QuantumTensorData{},
-                std::vector<std::string>{flagZ},
-                std::vector<std::string>{lastQubit});
-    ScheduleNow(&QuantumPhyEntity::PartialTrace, qphyent, std::vector<std::string>{flagZ});
+    qphyent->ApplyControlledOperation(owner,
+                                      QuantumGate::PAULI_X,
+                                      QuantumGate::CNOT,
+                                      {},
+                                      {flagX},
+                                      {lastQubit});
+    qphyent->PartialTrace({flagX});
+    qphyent->ApplyControlledOperation(owner,
+                                      QuantumGate::PAULI_Z,
+                                      QuantumGate::CZ,
+                                      {},
+                                      {flagZ},
+                                      {lastQubit});
+    qphyent->PartialTrace({flagZ});
 
-    ScheduleNow(&QuantumPhyEntity::Compact, qphyent);
-    ScheduleNow(&EntanglementSwapAdaptedApplication::NotifyFinished, this);
+    // Simplify the state so that reading the result is cheap.
+    qphyent->Compact();
+    NotifyFinished();
 }
 
 } // namespace ns3

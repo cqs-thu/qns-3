@@ -60,14 +60,17 @@ class TeleportationChainAdaptedApplication : public QuantumApplication
     void Proceed();
 
     /**
-     * Teleport the qubit held by this node to the next node.
+     * Start to teleport the qubit held by this node to the next node: share
+     * a Bell pair with it.
      */
     void Teleport();
 
     /**
-     * Tell the next node the names of the qubits involved in this hop.
+     * Rotate the qubit and the local half of the pair into the Bell basis,
+     * fold in the flags of the previous node, and tell the next node the
+     * names of the qubits involved in this hop.
      */
-    void Send();
+    void RotateAndSend();
 
     std::pair<std::string, std::string> m_epr;        //!< Bell pair to share with the next node
     std::pair<std::string, std::string> m_qubitsPred; //!< Flag qubits of the previous node

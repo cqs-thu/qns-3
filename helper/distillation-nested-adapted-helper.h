@@ -16,7 +16,8 @@ namespace ns3
 
 /**
  * @ingroup quantum
- * Installs DistillationNestedAdaptedApplication on the node that starts the protocol.
+ * Installs DistillationNestedAdaptedApplication: with two owner names on Alice's node,
+ * which starts the protocol, and with one on Bob's node, which answers.
  */
 class DistillationNestedAdaptedHelper : public QuantumApplicationHelper
 {
@@ -31,6 +32,14 @@ class DistillationNestedAdaptedHelper : public QuantumApplicationHelper
     DistillationNestedAdaptedHelper(Ptr<QuantumPhyEntity> qphyent,
                                     const std::string& srcOwner,
                                     const std::string& dstOwner);
+
+    /**
+     * Constructor for Bob's node, which answers whoever distills with it.
+     *
+     * @param qphyent The quantum physical entity of the network.
+     * @param dstOwner Owner name of Bob's node.
+     */
+    DistillationNestedAdaptedHelper(Ptr<QuantumPhyEntity> qphyent, const std::string& dstOwner);
 };
 
 } // namespace ns3

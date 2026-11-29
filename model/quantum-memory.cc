@@ -37,16 +37,12 @@ QuantumMemory::AddQubit(const std::string& qubit)
     m_qubits.push_back(qubit);
 }
 
-bool
+void
 QuantumMemory::RemoveQubit(const std::string& qubit)
 {
     NS_LOG_FUNCTION(this << qubit);
-    if (!m_index.erase(qubit))
-    {
-        return false;
-    }
+    NS_ABORT_MSG_UNLESS(m_index.erase(qubit), "The qubit " << qubit << " is not in the memory");
     m_qubits.erase(std::find(m_qubits.begin(), m_qubits.end(), qubit));
-    return true;
 }
 
 std::size_t

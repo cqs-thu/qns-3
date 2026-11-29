@@ -14,13 +14,29 @@
 namespace ns3
 {
 
+namespace
+{
+
+/// The service on which Bob's application receives the announcements.
+const std::string SERVICE = QuantumService::DISTILLATION_NESTED + "_adapt";
+
+} // namespace
+
 DistillationNestedAdaptedHelper::DistillationNestedAdaptedHelper(Ptr<QuantumPhyEntity> qphyent,
                                                                  const std::string& srcOwner,
                                                                  const std::string& dstOwner)
     : QuantumApplicationHelper(DistillationNestedAdaptedApplication::GetTypeId(), qphyent)
 {
     SetHome(srcOwner);
-    SetPeer(dstOwner);
+    SetPeer(dstOwner, SERVICE);
+}
+
+DistillationNestedAdaptedHelper::DistillationNestedAdaptedHelper(Ptr<QuantumPhyEntity> qphyent,
+                                                                 const std::string& dstOwner)
+    : QuantumApplicationHelper(DistillationNestedAdaptedApplication::GetTypeId(), qphyent)
+{
+    SetHome(dstOwner);
+    SetService(SERVICE);
 }
 
 } // namespace ns3

@@ -10,6 +10,7 @@
 #include "quantum-phy-entity.h"
 #include "qubit.h"
 
+#include "ns3/abort.h"
 #include "ns3/log.h"
 #include "ns3/pair.h"
 #include "ns3/pointer.h"
@@ -49,7 +50,10 @@ TeleportationAdaptedApplication::GetTypeId()
                           MakeStringAccessor(&TeleportationAdaptedApplication::m_qubit),
                           MakeStringChecker())
             .AddAttribute("Input",
-                          "State to prepare Alice's qubit in; leave unset if the qubit exists.",
+                          "State to prepare Alice's qubit in. Leave unset if the qubit "
+                          "exists. Alice then rotates when her node has the qubit and no "
+                          "other protocol holds it there, for example the previous hop of "
+                          "a chain of teleportations, which holds it until it is corrected.",
                           PointerValue(),
                           MakePointerAccessor(&TeleportationAdaptedApplication::m_input),
                           MakePointerChecker<Qubit>())
@@ -75,47 +79,44 @@ void
 TeleportationAdaptedApplication::DoStartApplication()
 {
     NS_LOG_FUNCTION(this);
-    Ptr<QuantumPhyEntity> qphyent = GetQuantumPhyEntity();
-    const std::string srcOwner = GetOwner();
-
     if (m_input)
     {
-        ScheduleNow(&QuantumPhyEntity::GenerateQubitsPure,
-                    qphyent,
-                    srcOwner,
-                    m_input->GetStateVector(),
-                    std::vector<std::string>{m_qubits.first});
+        GetQuantumPhyEntity()->GenerateQubitsPure(GetOwner(),
+                                                  m_input->GetStateVector(),
+                                                  {m_qubits.first});
     }
-
-    Ptr<DistributeEprProtocol> distributor = GetEprProtocol();
-    ScheduleNow(&DistributeEprProtocol::DistributeEpr,
-                distributor,
-                GetPeerOwner(),
-                std::pair<std::string, std::string>{m_qubits.second, m_qubit});
-
-    // Rotate Alice's two qubits into the Bell basis.
-    Schedule(m_delay,
-             &QuantumPhyEntity::ApplyGate,
-             qphyent,
-             srcOwner,
-             QuantumGate::CNOT,
-             QuantumTensorData{},
-             std::vector<std::string>{m_qubits.second, m_qubits.first});
-    Schedule(m_delay,
-             &QuantumPhyEntity::ApplyGate,
-             qphyent,
-             srcOwner,
-             QuantumGate::HADAMARD,
-             QuantumTensorData{},
-             std::vector<std::string>{m_qubits.first});
-
-    Schedule(m_delay, &TeleportationAdaptedApplication::WaitForBob, this);
+    GetEprProtocol()->DistributeEpr(GetPeerOwner(), {m_qubits.second, m_qubit});
+    // This application acts for Bob too, so Bob's node has no application
+    // that the qubit could be sent to. It holds the qubit there itself: until
+    // it has corrected it, the qubit is not ready for another protocol of
+    // Bob's node.
+    Hold({m_qubit});
+    Schedule(m_delay, &TeleportationAdaptedApplication::WaitForQubits, this);
 }
 
 void
-TeleportationAdaptedApplication::WaitForBob()
+TeleportationAdaptedApplication::WaitForQubits()
 {
     NS_LOG_FUNCTION(this);
+    // The qubit to teleport may be the result of another protocol, which
+    // holds it until it has finished with it.
+    ScheduleWhenOwned(GetOwner(),
+                      {m_qubits.first, m_qubits.second},
+                      &TeleportationAdaptedApplication::Rotate,
+                      this);
+}
+
+void
+TeleportationAdaptedApplication::Rotate()
+{
+    NS_LOG_FUNCTION(this);
+    Ptr<QuantumPhyEntity> qphyent = GetQuantumPhyEntity();
+    const std::string srcOwner = GetOwner();
+    // Rotate Alice's two qubits into the Bell basis. They are not measured:
+    // they become the flags that select Bob's corrections.
+    qphyent->ApplyGate(srcOwner, QuantumGate::CNOT, {}, {m_qubits.second, m_qubits.first});
+    qphyent->ApplyGate(srcOwner, QuantumGate::HADAMARD, {}, {m_qubits.first});
+    // The corrections need Bob's half of the pair, which may still be on its way.
     ScheduleWhenOwned(GetPeerOwner(), {m_qubit}, &TeleportationAdaptedApplication::Correct, this);
 }
 

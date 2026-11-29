@@ -14,19 +14,18 @@
 #include "tensor-network-backend.h"
 
 #include "ns3/abort.h"
+#include "ns3/assert.h"
 #include "ns3/double.h"
-#include "ns3/event-impl.h"
 #include "ns3/log.h"
 #include "ns3/node.h"
 #include "ns3/object-factory.h"
 #include "ns3/pointer.h"
 #include "ns3/random-variable-stream.h"
 #include "ns3/simulator.h"
+#include "ns3/string.h"
 #include "ns3/type-id.h"
 
 #include <algorithm>
-#include <iterator>
-#include <utility>
 
 namespace ns3
 {
@@ -54,27 +53,34 @@ QuantumPhyEntity::GetTypeId()
             .AddAttribute("DefaultMemoryErrorModel",
                           "Memory noise of the qubits of an owner without a model of its own. "
                           "The noise of the model must add up over time; see "
-                          "QuantumErrorModel::IsTimeAdditive(). "
-                          "A TimeDephasingErrorModel with default attributes if left unset.",
-                          PointerValue(),
+                          "QuantumErrorModel::IsTimeAdditive().",
+                          StringValue("ns3::TimeDephasingErrorModel"),
                           MakePointerAccessor(&QuantumPhyEntity::m_defaultMemoryModel),
                           MakePointerChecker<QuantumErrorModel>())
             .AddAttribute("DefaultGateErrorModel",
-                          "Noise of a gate without a model of its own. "
-                          "A GateDephasingErrorModel with default attributes if left unset.",
-                          PointerValue(),
+                          "Noise of a gate without a model of its own.",
+                          StringValue("ns3::GateDephasingErrorModel"),
                           MakePointerAccessor(&QuantumPhyEntity::m_defaultGateModel),
                           MakePointerChecker<QuantumErrorModel>())
             .AddAttribute("DefaultChannelErrorModel",
-                          "Noise of a quantum channel without a model of its own. "
-                          "A DepolarizingErrorModel with default attributes if left unset.",
-                          PointerValue(),
+                          "Noise of a quantum channel without a model of its own.",
+                          StringValue("ns3::DepolarizingErrorModel"),
                           MakePointerAccessor(&QuantumPhyEntity::m_defaultChannelModel),
                           MakePointerChecker<QuantumErrorModel>())
             .AddTraceSource("Measure",
                             "A qubit has been measured.",
                             MakeTraceSourceAccessor(&QuantumPhyEntity::m_measureTrace),
-                            "ns3::QuantumPhyEntity::MeasureTracedCallback");
+                            "ns3::QuantumPhyEntity::MeasureTracedCallback")
+            .AddTraceSource("Store",
+                            "A qubit has entered the memory of an owner: it was created "
+                            "there, or it has arrived over a quantum channel.",
+                            MakeTraceSourceAccessor(&QuantumPhyEntity::m_storeTrace),
+                            "ns3::QuantumPhyEntity::QubitTracedCallback")
+            .AddTraceSource("Free",
+                            "A protocol has freed a qubit that it held at the node of an "
+                            "owner; see HoldQubits().",
+                            MakeTraceSourceAccessor(&QuantumPhyEntity::m_freeTrace),
+                            "ns3::QuantumPhyEntity::QubitTracedCallback");
     return tid;
 }
 
@@ -88,28 +94,6 @@ QuantumPhyEntity::QuantumPhyEntity()
 QuantumPhyEntity::~QuantumPhyEntity()
 {
     NS_LOG_FUNCTION(this);
-    // The event holds a plain pointer to this entity.
-    m_notifyEvent.Cancel();
-}
-
-void
-QuantumPhyEntity::NotifyConstructionCompleted()
-{
-    NS_LOG_FUNCTION(this);
-    Object::NotifyConstructionCompleted();
-    // Attribute construction has run: fill in the models the user did not set.
-    if (!m_defaultMemoryModel)
-    {
-        m_defaultMemoryModel = CreateObject<TimeDephasingErrorModel>();
-    }
-    if (!m_defaultGateModel)
-    {
-        m_defaultGateModel = CreateObject<GateDephasingErrorModel>();
-    }
-    if (!m_defaultChannelModel)
-    {
-        m_defaultChannelModel = CreateObject<DepolarizingErrorModel>();
-    }
 }
 
 void
@@ -118,8 +102,6 @@ QuantumPhyEntity::DoDispose()
     NS_LOG_FUNCTION(this);
     // Release the objects that point back to this entity.
     m_nodes.clear();
-    m_waiting.clear();
-    m_notifyEvent.Cancel();
     Object::DoDispose();
 }
 
@@ -209,18 +191,6 @@ QuantumPhyEntity::GetMemory(const std::string& owner) const
 }
 
 void
-QuantumPhyEntity::ReserveNames(const std::vector<std::string>& qubits)
-{
-    for (const auto& qubit : qubits)
-    {
-        // An ancilla name is valid once: when the qubit it was allocated for is created.
-        NS_ABORT_MSG_IF(qubit.starts_with(ANCILLA_PREFIX) && !m_ancillaNames.erase(qubit),
-                        "The qubit name " << qubit << " is reserved: the names that start with "
-                                          << ANCILLA_PREFIX << " come from AllocAncillaQubit()");
-    }
-}
-
-void
 QuantumPhyEntity::RegisterQubits(const std::string& owner, const std::vector<std::string>& qubits)
 {
     Ptr<QuantumMemory> memory = GetMemory(owner);
@@ -230,7 +200,16 @@ QuantumPhyEntity::RegisterQubits(const std::string& owner, const std::vector<std
         memory->AddQubit(qubit);
         m_qubits[qubit] = {owner, Simulator::Now(), model};
     }
-    NotifyOwned();
+    if (m_actor)
+    {
+        // A qubit is in use from its first moment: by the protocol that makes it.
+        HoldQubits(qubits, m_actor);
+    }
+    // Qubits that are created together are all there when the first is announced.
+    for (const auto& qubit : qubits)
+    {
+        m_storeTrace(owner, qubit);
+    }
 }
 
 void
@@ -248,14 +227,29 @@ Ptr<QuantumErrorModel>
 QuantumPhyEntity::GetMemoryModel(const std::string& owner) const
 {
     // A node holds its own memory noise model; the entity has the default.
-    Ptr<QuantumErrorModel> model =
-        owner == SIMULATOR_OWNER ? nullptr : GetQuantumNode(owner)->GetMemoryErrorModel();
-    if (!model)
-    {
-        model = m_defaultMemoryModel;
-    }
+    Ptr<QuantumErrorModel> model = GetModelOrDefault(
+        owner == SIMULATOR_OWNER ? nullptr : GetQuantumNode(owner)->GetMemoryErrorModel(),
+        m_defaultMemoryModel,
+        "DefaultMemoryErrorModel");
     RequireTimeAdditive(model, "the qubits of " + owner);
     return model;
+}
+
+Ptr<QuantumErrorModel>
+QuantumPhyEntity::GetModelOrDefault(Ptr<QuantumErrorModel> model,
+                                    Ptr<QuantumErrorModel> defaultModel,
+                                    const std::string& attribute)
+{
+    if (model)
+    {
+        return model;
+    }
+    NS_ABORT_MSG_UNLESS(defaultModel,
+                        "The attribute " << attribute
+                                         << " of QuantumPhyEntity is null, and a qubit needs a "
+                                            "noise model. For no noise, give a model whose "
+                                            "attributes make it do nothing");
+    return defaultModel;
 }
 
 void
@@ -264,7 +258,6 @@ QuantumPhyEntity::GenerateQubitsPure(const std::string& owner,
                                      const std::vector<std::string>& qubits)
 {
     NS_LOG_FUNCTION(this << owner << qubits.size());
-    ReserveNames(qubits);
     GetBackend()->GenerateQubitsPure(owner, data, qubits);
     RegisterQubits(owner, qubits);
 }
@@ -275,7 +268,6 @@ QuantumPhyEntity::GenerateQubitsMixed(const std::string& owner,
                                       const std::vector<std::string>& qubits)
 {
     NS_LOG_FUNCTION(this << owner << qubits.size());
-    ReserveNames(qubits);
     GetBackend()->GenerateQubitsMixed(owner, data, qubits);
     RegisterQubits(owner, qubits);
 }
@@ -289,6 +281,7 @@ QuantumPhyEntity::ApplyGate(const std::string& owner,
     NS_LOG_FUNCTION(this << owner << gate << qubits.size());
     NS_ABORT_MSG_UNLESS(IsOwner(owner, qubits),
                         owner << " applies " << gate << " to a qubit it does not own");
+    RequireFree(owner, qubits);
     for (const auto& qubit : qubits)
     {
         ApplyMemoryNoise(qubit);
@@ -337,6 +330,7 @@ QuantumPhyEntity::ApplyControlledOperation(const std::string& origOwner,
     {
         ApplyMemoryNoise(qubit);
     }
+    RequireFree(origOwner, targetQubits);
     GetBackend()->ApplyGate(SIMULATOR_OWNER, gate, data, qubits);
     if (origOwner != SIMULATOR_OWNER)
     {
@@ -350,6 +344,7 @@ QuantumPhyEntity::Measure(const std::string& owner, const std::string& qubit)
     NS_LOG_FUNCTION(this << owner << qubit);
     NS_ABORT_MSG_UNLESS(IsOwner(owner, {qubit}),
                         owner << " measures the qubit " << qubit << " it does not own");
+    RequireFree(owner, {qubit});
     // The noise of the other qubits commutes with this measurement: they get
     // it when they are next touched or read.
     ApplyMemoryNoise(qubit);
@@ -364,6 +359,7 @@ QuantumPhyEntity::PostSelect(const std::string& owner, const std::string& qubit,
     NS_LOG_FUNCTION(this << owner << qubit << outcome);
     NS_ABORT_MSG_UNLESS(IsOwner(owner, {qubit}),
                         owner << " post-selects the qubit " << qubit << " it does not own");
+    RequireFree(owner, {qubit});
     ApplyMemoryNoise(qubit);
     return GetBackend()->PostSelect(owner, qubit, outcome);
 }
@@ -374,6 +370,7 @@ QuantumPhyEntity::PeekDensityMatrix(const std::string& owner,
 {
     NS_LOG_FUNCTION(this << owner << qubits.size());
     NS_ABORT_MSG_UNLESS(IsOwner(owner, qubits), owner << " peeks at a qubit it does not own");
+    RequireFree(owner, qubits);
     // The state as it is now: the qubits have waited since they were last used.
     for (const auto& qubit : qubits)
     {
@@ -386,21 +383,16 @@ void
 QuantumPhyEntity::PartialTrace(const std::vector<std::string>& qubits)
 {
     NS_LOG_FUNCTION(this << qubits.size());
+    NS_ABORT_MSG_UNLESS(IsOwner(SIMULATOR_OWNER, qubits),
+                        "A qubit to discard does not exist or is crossing a channel");
     // Noise on a qubit that is discarded changes nothing.
     GetBackend()->PartialTrace(qubits);
     for (const auto& qubit : qubits)
     {
         auto it = m_qubits.find(qubit);
-        if (it == m_qubits.end())
-        {
-            continue;
-        }
-        // A qubit that is crossing a channel is in no memory.
-        if (!it->second.owner.empty())
-        {
-            GetMemory(it->second.owner)->RemoveQubit(qubit);
-        }
+        GetMemory(it->second.owner)->RemoveQubit(qubit);
         m_qubits.erase(it);
+        m_holds.erase(qubit);
     }
 }
 
@@ -426,9 +418,7 @@ QuantumPhyEntity::CalculateFidelity(const std::pair<std::string, std::string>& e
 std::string
 QuantumPhyEntity::AllocAncillaQubit()
 {
-    std::string name = ANCILLA_PREFIX + std::to_string(m_ancillaCount++);
-    m_ancillaNames.insert(name);
-    return name;
+    return ANCILLA_PREFIX + std::to_string(m_ancillaCount++);
 }
 
 void
@@ -456,102 +446,39 @@ QuantumPhyEntity::ReleaseQubit(const std::string& owner, const std::string& qubi
     NS_ABORT_MSG_IF(owner == SIMULATOR_OWNER, "The simulator has no quantum device");
     NS_ABORT_MSG_UNLESS(IsOwner(owner, {qubit}),
                         owner << " sends the qubit " << qubit << " it does not own");
+    RequireFree(owner, {qubit});
     // The qubit has waited in the memory until now.
     ApplyMemoryNoise(qubit);
     GetMemory(owner)->RemoveQubit(qubit);
     m_qubits.at(qubit).owner.clear();
+    // Whoever used the qubit here does so no longer; the node at which it
+    // arrives decides anew.
+    m_holds.erase(qubit);
 }
 
-bool
+void
 QuantumPhyEntity::AcceptQubit(const std::string& owner,
                               const std::string& qubit,
                               Ptr<QuantumChannel> channel)
 {
     NS_LOG_FUNCTION(this << owner << qubit << channel);
     auto it = m_qubits.find(qubit);
-    if (it == m_qubits.end())
-    {
-        // The qubit was discarded on the way.
-        return false;
-    }
+    NS_ABORT_MSG_IF(it == m_qubits.end() || !it->second.owner.empty(),
+                    "The qubit " << qubit << " arrives at " << owner
+                                 << " without having been sent; see ReleaseQubit()");
     QubitRecord& record = it->second;
-    NS_ABORT_MSG_UNLESS(record.owner.empty(),
-                        "The qubit " << qubit << " arrives at " << owner
-                                     << " without having been sent; see ReleaseQubit()");
     // The channel acts for the time of flight, which began when the memory
     // noise of the sender ended; then the memory of the new owner takes over.
-    Ptr<QuantumErrorModel> model =
-        channel->GetErrorModel() ? channel->GetErrorModel() : m_defaultChannelModel;
+    Ptr<QuantumErrorModel> model = GetModelOrDefault(channel->GetErrorModel(),
+                                                     m_defaultChannelModel,
+                                                     "DefaultChannelErrorModel");
     const Time flight = Simulator::Now() - record.upToDate;
     NS_LOG_LOGIC("The qubit " << qubit << " crossed the channel to " << owner << " in "
                               << flight.As(Time::S) << " with the " << model->GetDescription());
     GetBackend()->ApplyOperation(model->GetOperation(flight), {qubit});
     record = {owner, Simulator::Now(), GetMemoryModel(owner)};
     GetMemory(owner)->AddQubit(qubit);
-    NotifyOwned();
-    return true;
-}
-
-void
-QuantumPhyEntity::WhenOwned(const std::string& owner,
-                            const std::vector<std::string>& qubits,
-                            const Ptr<EventImpl>& event)
-{
-    NS_LOG_FUNCTION(this << owner << qubits.size());
-    m_waiting.push_back({owner, qubits, event});
-    NotifyOwned();
-}
-
-void
-QuantumPhyEntity::NotifyOwned()
-{
-    // The waiting events are looked at in an event of their own, after the
-    // event that changed the ownership has finished. A node that creates a
-    // pair and sends one half in the same event holds both qubits only in
-    // between, and that must not start a protocol step.
-    if (!m_waiting.empty() && !m_notifyEvent.IsPending())
-    {
-        m_notifyEvent = Simulator::ScheduleNow(&QuantumPhyEntity::RunOwned, this);
-    }
-}
-
-void
-QuantumPhyEntity::RunOwned()
-{
-    NS_LOG_FUNCTION(this);
-    // An event that runs here can change who owns what and can register new
-    // events, so each condition is tested right before its event runs, and
-    // the new events are appended to m_waiting in the meantime.
-    std::vector<Waiting> waiting;
-    waiting.swap(m_waiting);
-    std::vector<Waiting> notYet;
-    for (auto& entry : waiting)
-    {
-        if (entry.event->IsCancelled())
-        {
-            // The application that waited has stopped.
-            continue;
-        }
-        if (IsOwner(entry.owner, entry.qubits))
-        {
-            entry.event->Invoke();
-        }
-        else
-        {
-            notYet.push_back(std::move(entry));
-        }
-    }
-    // Keep the order of registration.
-    const bool ran = notYet.size() < waiting.size();
-    notYet.insert(notYet.end(),
-                  std::make_move_iterator(m_waiting.begin()),
-                  std::make_move_iterator(m_waiting.end()));
-    m_waiting = std::move(notYet);
-    if (ran)
-    {
-        // An event that ran may have given another one what it waits for.
-        NotifyOwned();
-    }
+    m_storeTrace(owner, qubit);
 }
 
 void
@@ -584,17 +511,84 @@ QuantumPhyEntity::ApplyGateNoise(const std::string& owner,
                                  const std::vector<std::string>& qubits)
 {
     // A node holds the noise models of its gates; the entity has the default.
-    Ptr<QuantumErrorModel> model = GetQuantumNode(owner)->GetGateErrorModel(gate);
-    if (!model)
-    {
-        model = m_defaultGateModel;
-    }
+    Ptr<QuantumErrorModel> model = GetModelOrDefault(GetQuantumNode(owner)->GetGateErrorModel(gate),
+                                                     m_defaultGateModel,
+                                                     "DefaultGateErrorModel");
     for (const auto& qubit : qubits)
     {
         NS_LOG_LOGIC("The gate " << gate << " of " << owner << " leaves the qubit " << qubit
                                  << " with the " << model->GetDescription());
         GetBackend()->ApplyOperation(model->GetOperation(Time(0)), {qubit});
     }
+}
+
+void
+QuantumPhyEntity::HoldQubits(const std::vector<std::string>& qubits, const Object* holder)
+{
+    NS_LOG_FUNCTION(this << qubits.size() << holder);
+    for (const auto& qubit : qubits)
+    {
+        NS_ASSERT_MSG(m_qubits.contains(qubit), "The qubit " << qubit << " does not exist");
+        const auto [it, isNew] = m_holds.try_emplace(qubit, holder);
+        NS_ASSERT_MSG(isNew || it->second == holder,
+                      "The qubit " << qubit << " is in use by another protocol");
+    }
+}
+
+void
+QuantumPhyEntity::FreeAllQubits(const Object* holder)
+{
+    NS_LOG_FUNCTION(this << holder);
+    std::vector<std::string> freed;
+    for (auto it = m_holds.begin(); it != m_holds.end();)
+    {
+        if (it->second == holder)
+        {
+            freed.push_back(it->first);
+            it = m_holds.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+    // A sink of the trace is code of the simulation, which may create a
+    // qubit and so change the map; the sinks run after the loop.
+    for (const auto& qubit : freed)
+    {
+        m_freeTrace(m_qubits.at(qubit).owner, qubit);
+    }
+}
+
+bool
+QuantumPhyEntity::IsFree(const std::vector<std::string>& qubits, const Object* holder) const
+{
+    return std::all_of(qubits.begin(), qubits.end(), [&](const std::string& qubit) {
+        const auto it = m_holds.find(qubit);
+        return it == m_holds.end() || it->second == holder;
+    });
+}
+
+void
+QuantumPhyEntity::RequireFree(const std::string& owner,
+                              const std::vector<std::string>& qubits) const
+{
+    if (owner == SIMULATOR_OWNER)
+    {
+        return;
+    }
+    NS_ABORT_MSG_UNLESS(IsFree(qubits, m_actor),
+                        owner << " acts on a qubit that is in use by a protocol of the node: "
+                                 "the protocol made it, received it or took it and has not "
+                                 "finished, or it stopped before it finished. A step of an "
+                                 "application that needs such a qubit waits for it with "
+                                 "QuantumApplication::ScheduleWhenOwned()");
+}
+
+void
+QuantumPhyEntity::SetActor(const Object* actor)
+{
+    m_actor = actor;
 }
 
 bool

@@ -6,7 +6,6 @@
 
 #include "distillation-source-application.h"
 
-#include "distribute-epr-protocol.h"
 #include "quantum-phy-entity.h"
 
 #include "ns3/abort.h"
@@ -53,28 +52,17 @@ DistillationSourceApplication::GetTypeId()
 }
 
 bool
-DistillationSourceApplication::IsDone() const
-{
-    return m_done;
-}
-
-bool
 DistillationSourceApplication::IsSuccessful() const
 {
-    return m_done && m_win;
+    return IsFinished() && m_win;
 }
 
 void
 DistillationSourceApplication::DoStartApplication()
 {
     NS_LOG_FUNCTION(this);
-    Ptr<DistributeEprProtocol> distributor = GetEprProtocol();
-    ScheduleNow(&DistributeEprProtocol::DistributeEpr, distributor, GetPeerOwner(), m_eprGoal);
-    Schedule(m_interval,
-             &DistributeEprProtocol::DistributeEpr,
-             distributor,
-             GetPeerOwner(),
-             m_eprMeas);
+    DistributeEpr(m_eprGoal);
+    Schedule(m_interval, &DistillationSourceApplication::DistributeEpr, this, m_eprMeas);
     Schedule(2 * m_interval, &DistillationSourceApplication::MeasureAndSend, this);
 }
 
@@ -96,7 +84,6 @@ DistillationSourceApplication::HandleMessage(const QuantumProtocolHeader& messag
     NS_LOG_FUNCTION(this << message << from);
     NS_ABORT_MSG_IF(message.GetBits().size() != 1,
                     "Malformed distillation verdict (" << message << ")");
-    m_done = true;
     m_win = message.GetBits()[0];
     NotifyFinished();
 }

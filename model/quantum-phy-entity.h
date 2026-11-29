@@ -10,7 +10,6 @@
 #include "quantum-backend.h"
 #include "quantum-basis.h"
 
-#include "ns3/event-id.h"
 #include "ns3/nstime.h"
 #include "ns3/object.h"
 #include "ns3/ptr.h"
@@ -20,14 +19,12 @@
 #include <map>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace ns3
 {
 
-class EventImpl;
 class Node;
 class QuantumChannel;
 class QuantumErrorModel;
@@ -66,6 +63,12 @@ class UniformRandomVariable;
  * Because the memory noise of a qubit is brought up to date when the qubit is
  * read, the results of a simulation are read while the simulation exists:
  * before Simulator::Destroy().
+ *
+ * A protocol can hold a qubit of its node while it still has work to do on
+ * it; see HoldQubits(). The Store trace source fires each time a qubit enters
+ * a memory, and the Free trace source each time a protocol frees a qubit. A
+ * protocol that must wait for a qubit builds on the two; see
+ * QuantumApplication::ScheduleWhenOwned().
  */
 class QuantumPhyEntity : public Object
 {
@@ -139,12 +142,13 @@ class QuantumPhyEntity : public Object
     /// @{
 
     /**
-     * Create qubits in a pure state and give them to an owner.
+     * Create qubits in a pure state and give them to an owner. If a protocol
+     * is acting, the qubits are in use by it from this moment; see
+     * HoldQubits().
      *
      * @param owner Owner that creates the qubits.
      * @param data State vector with 2^n entries, for n qubits.
-     * @param qubits Unique names of the n qubits. A name must not start with
-     *               "ancilla#" unless it comes from AllocAncillaQubit().
+     * @param qubits Unique names of the n qubits.
      */
     void GenerateQubitsPure(const std::string& owner,
                             const QuantumTensorData& data,
@@ -257,7 +261,8 @@ class QuantumPhyEntity : public Object
      * Discard qubits. They leave the memory of their owner, and their names
      * cannot be used again.
      *
-     * @param qubits Names of the qubits to trace out.
+     * @param qubits Names of the qubits to trace out; each must be in a
+     *               memory, not on a quantum channel.
      */
     void PartialTrace(const std::vector<std::string>& qubits);
 
@@ -277,10 +282,11 @@ class QuantumPhyEntity : public Object
     double CalculateFidelity(const std::pair<std::string, std::string>& epr);
 
     /**
-     * Allocate a name for an ancilla qubit. The names start with "ancilla#",
-     * a prefix that is reserved for them.
+     * Allocate a name for an ancilla qubit: "ancilla#" and a number. A
+     * simulation must not give a name of this form to a qubit of its own:
+     * the name would be taken when a protocol asks for it.
      *
-     * @return A name that no other qubit of this entity uses.
+     * @return A name that this function has not returned before.
      */
     std::string AllocAncillaQubit();
 
@@ -311,7 +317,8 @@ class QuantumPhyEntity : public Object
     /**
      * Take a qubit out of the memory of its owner, to send it over a quantum
      * channel. Until AcceptQubit() the qubit is in no memory, and nobody can
-     * act on it or read it, not even #SIMULATOR_OWNER.
+     * act on it or read it, not even #SIMULATOR_OWNER. The protocol that used
+     * the qubit at the node of the owner no longer does.
      *
      * @param owner Owner that sends the qubit; it must own it.
      * @param qubit Name of the qubit.
@@ -325,29 +332,10 @@ class QuantumPhyEntity : public Object
      * @param owner Owner that receives the qubit.
      * @param qubit Name of the qubit.
      * @param channel The channel that the qubit crossed.
-     * @return False if the qubit was discarded on the way, so that nothing
-     *         arrives.
      */
-    bool AcceptQubit(const std::string& owner,
+    void AcceptQubit(const std::string& owner,
                      const std::string& qubit,
                      Ptr<QuantumChannel> channel);
-
-    /**
-     * Run an event as soon as an owner holds certain qubits: at the current
-     * time if it holds them already, else when the last of them arrives.
-     *
-     * The condition is tested after the event that is running now has
-     * finished, and again right before the event runs. A qubit that its owner
-     * creates and sends away in one event is therefore never counted as held.
-     *
-     * @param owner Owner name. With #SIMULATOR_OWNER the event runs as soon as
-     *              the qubits exist and none of them is crossing a channel.
-     * @param qubits Names of the qubits.
-     * @param event The event.
-     */
-    void WhenOwned(const std::string& owner,
-                   const std::vector<std::string>& qubits,
-                   const Ptr<EventImpl>& event);
 
     /// @}
 
@@ -396,9 +384,78 @@ class QuantumPhyEntity : public Object
                                           unsigned outcome,
                                           double probability);
 
+    /// @name Qubits in use by a protocol
+    /// @{
+
+    /**
+     * Mark qubits as in use by a protocol, until FreeAllQubits().
+     *
+     * A qubit of a node is in use by one protocol, which holds it, from the
+     * moment it enters the memory. There are three ways, and each of them
+     * ends in this function:
+     * - a protocol creates the qubit: the entity calls this for the protocol
+     *   that is acting, see SetActor();
+     * - the qubit arrives for an application: the Bell pair service of the
+     *   node calls this, see DistributeEprProtocol::DistributeEprTo();
+     * - a waiting step of an application takes the qubit, see
+     *   QuantumApplication::ScheduleWhenOwned().
+     *
+     * So a protocol rarely calls this itself. While a qubit is held, only
+     * the holder may act on it as an owner, and a step that another
+     * application scheduled with ScheduleWhenOwned() waits. Nobody holds a
+     * qubit that a simulation script created or distributed itself, or a
+     * qubit whose holder has finished. An operation of #SIMULATOR_OWNER and
+     * PartialTrace() are not checked; discarding a qubit ends its hold, and
+     * so does sending it away.
+     *
+     * @param qubits Names of the qubits; they exist, and no other protocol
+     *               holds any of them.
+     * @param holder The protocol; an application passes itself. The pointer
+     *               only identifies the protocol and is never followed.
+     */
+    void HoldQubits(const std::vector<std::string>& qubits, const Object* holder);
+
+    /**
+     * End every hold of a protocol; for a protocol that has finished.
+     *
+     * @param holder The protocol.
+     */
+    void FreeAllQubits(const Object* holder);
+
+    /**
+     * Check whether a protocol may use qubits.
+     *
+     * @param qubits Names of the qubits.
+     * @param holder The protocol that asks; null for a simulation script.
+     * @return True if no other protocol holds any of the qubits.
+     */
+    bool IsFree(const std::vector<std::string>& qubits, const Object* holder) const;
+
+    /**
+     * Say which protocol is acting from now on. QuantumApplication sets this
+     * around each of its steps, so that the entity can tell the holder of a
+     * qubit from another protocol of the same node, and knows which protocol
+     * holds a qubit that is created. A trace sink that is called during a
+     * step runs as that protocol; the Finished trace source of an application
+     * is fired with no protocol acting.
+     *
+     * @param actor The protocol, or null for none.
+     */
+    void SetActor(const Object* actor);
+
+    /// @}
+
+    /**
+     * TracedCallback signature for a qubit that enters a memory or that a
+     * protocol frees.
+     *
+     * @param owner Owner at whose node this happens.
+     * @param qubit Name of the qubit.
+     */
+    typedef void (*QubitTracedCallback)(const std::string& owner, const std::string& qubit);
+
   protected:
     void DoDispose() override;
-    void NotifyConstructionCompleted() override;
 
   private:
     /// Prefix of the names of the ancilla qubits that the entity allocates.
@@ -427,11 +484,27 @@ class QuantumPhyEntity : public Object
     TypeId GetBackendType() const;
 
     /**
-     * Check the names of qubits that are about to be created.
+     * Pick the noise model that applies: the one of a node or of a channel,
+     * or else the default of the entity.
      *
+     * @param model The model of the node or the channel; null if it has none.
+     * @param defaultModel The default model of the entity.
+     * @param attribute Name of the attribute that holds the default, for the
+     *                  message if it is null.
+     * @return The model to use.
+     */
+    static Ptr<QuantumErrorModel> GetModelOrDefault(Ptr<QuantumErrorModel> model,
+                                                    Ptr<QuantumErrorModel> defaultModel,
+                                                    const std::string& attribute);
+
+    /**
+     * Abort if another protocol than the one that is acting holds one of the
+     * qubits.
+     *
+     * @param owner Owner that acts on the qubits.
      * @param qubits Names of the qubits.
      */
-    void ReserveNames(const std::vector<std::string>& qubits);
+    void RequireFree(const std::string& owner, const std::vector<std::string>& qubits) const;
 
     /**
      * Abort unless a model can be the noise of a memory.
@@ -442,7 +515,8 @@ class QuantumPhyEntity : public Object
     static void RequireTimeAdditive(Ptr<QuantumErrorModel> model, const std::string& where);
 
     /**
-     * Do the bookkeeping for newly created qubits.
+     * Do the bookkeeping for newly created qubits: put them into the memory
+     * of the owner and, if a protocol is acting, make it their holder.
      *
      * @param owner Owner that created the qubits.
      * @param qubits Names of the qubits.
@@ -484,7 +558,6 @@ class QuantumPhyEntity : public Object
     std::map<std::string, Ptr<QuantumNode>> m_nodes; //!< Node of each owner
     Ptr<QuantumMemory> m_simulatorMemory;            //!< Qubits created by the simulator
     uint32_t m_ancillaCount{0};                      //!< Number of ancilla names allocated
-    std::unordered_set<std::string> m_ancillaNames;  //!< Ancilla names not yet used for a qubit
 
     Ptr<QuantumErrorModel> m_defaultMemoryModel;  //!< Memory noise unless set otherwise
     Ptr<QuantumErrorModel> m_defaultGateModel;    //!< Gate noise unless set otherwise
@@ -501,32 +574,18 @@ class QuantumPhyEntity : public Object
     /// The record of each qubit that exists; a qubit that is traced out leaves it.
     std::unordered_map<std::string, QubitRecord> m_qubits;
 
-    /// An event that waits for an owner to hold qubits.
-    struct Waiting
-    {
-        std::string owner;               //!< The owner
-        std::vector<std::string> qubits; //!< The qubits it must hold
-        Ptr<EventImpl> event;            //!< The event to run then
-    };
-
-    std::vector<Waiting> m_waiting; //!< Events registered with WhenOwned(), in order
-    EventId m_notifyEvent;          //!< The pending call of RunOwned(), if any
-
-    /**
-     * Note that the ownership of a qubit changed or that an event started to
-     * wait: schedule RunOwned(), unless it is scheduled already.
-     */
-    void NotifyOwned();
-
-    /**
-     * Run the waiting events whose owner holds its qubits.
-     */
-    void RunOwned();
-
     Ptr<UniformRandomVariable> m_random; //!< Picks measurement outcomes
 
     /// Trace fired at each measurement.
     TracedCallback<const std::string&, const std::string&, unsigned, double> m_measureTrace;
+    /// Trace fired when a qubit has entered a memory: created there, or arrived over a channel.
+    TracedCallback<const std::string&, const std::string&> m_storeTrace;
+    /// Trace fired when a protocol has freed a qubit that it held.
+    TracedCallback<const std::string&, const std::string&> m_freeTrace;
+
+    /// The protocol that holds each held qubit; a pointer is only compared.
+    std::unordered_map<std::string, const Object*> m_holds;
+    const Object* m_actor{nullptr}; //!< The protocol that is acting now
 };
 
 } // namespace ns3

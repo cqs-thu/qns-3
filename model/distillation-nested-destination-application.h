@@ -52,6 +52,7 @@ class DistillationNestedDestinationApplication : public QuantumApplication
     struct Round
     {
         bool outcomeAlice; //!< Alice's measurement outcome
+        bool last;         //!< Whether this is the last round of the protocol
         std::string goal;  //!< Bob's qubit of the pair to keep
         std::string meas;  //!< Bob's qubit of the pair to measure
         Address from;      //!< Address to send the verdict to

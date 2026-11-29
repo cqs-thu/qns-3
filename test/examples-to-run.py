@@ -8,6 +8,8 @@
 # See test.py for more information.
 cpp_examples = [
     ("teleportation-chain-example", "True", "False"),
+    # A hop that starts before the previous one has finished waits for its qubit.
+    ("teleportation-chain-example --hopInterval=1ms", "True", "False"),
     ("teleportation-chain-adapted-example --nNodes=4", "True", "False"),
     ("entanglement-swap-example", "True", "False"),
     ("entanglement-swap-adapted-example --nNodes=4", "True", "False"),

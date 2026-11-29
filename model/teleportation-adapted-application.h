@@ -50,9 +50,16 @@ class TeleportationAdaptedApplication : public QuantumApplication
     void DoStartApplication() override;
 
     /**
-     * Wait until Bob holds his half of the pair, then apply his corrections.
+     * Wait until Alice's node has her two qubits and no other protocol holds
+     * them.
      */
-    void WaitForBob();
+    void WaitForQubits();
+
+    /**
+     * Rotate Alice's two qubits into the Bell basis, then wait until Bob
+     * has his half of the pair.
+     */
+    void Rotate();
 
     /**
      * Apply Bob's corrections, controlled by Alice's qubits.
